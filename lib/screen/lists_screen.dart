@@ -67,6 +67,57 @@ class _ListsScreenState extends State<ListsScreen> {
     'Equipment',
   };
 
+  final Map<String, Map<String, List<String>>> _templates = {
+    'Class Day Essentials': {
+      'Books': [
+        'Fundamentals of Nursing',
+        'Anatomy and Physiology',
+      ],
+      'Papers': [
+        'Nursing notes',
+        'Case study',
+      ],
+      'Equipment': [
+        'Stethoscope',
+        'Blood pressure cuff',
+        'Penlight',
+      ],
+    },
+    'Laboratory Day': {
+      'Books': [
+        'Laboratory manual',
+        'Related textbook',
+      ],
+      'Papers': [
+        'Laboratory worksheet',
+        'Lab notes',
+      ],
+      'Equipment': [
+        'Lab gown',
+        'Gloves',
+        'Stethoscope',
+        'Pen',
+      ],
+    },
+    'Duty Day Essentials': {
+      'Books': [
+        'Nursing reference book',
+      ],
+      'Papers': [
+        'Patient care plan',
+        'Duty notes',
+        'Clinical forms',
+      ],
+      'Equipment': [
+        'Stethoscope',
+        'Watch with second hand',
+        'Penlight',
+        'Medical scissors',
+        'Ballpen',
+      ],
+    },
+  };
+
   String get _selectedWeekday => _weekdays[_selectedDay];
 
   Map<String, List<String>> get _currentList =>
@@ -95,6 +146,7 @@ class _ListsScreenState extends State<ListsScreen> {
     }
   }
 
+  // ADD ITEM
   Future<void> _addItem() async {
     final result = await showDialog<Map<String, String>>(
       context: context,
@@ -115,8 +167,88 @@ class _ListsScreenState extends State<ListsScreen> {
     );
   }
 
-  void _deleteItem(String category, int index) {
-    final removedItem = _currentList[category]![index];
+  // EDIT ITEM
+  Future<void> _editItem(String category, int index) async {
+    final oldName = _currentList[category]![index];
+    final controller = TextEditingController(text: oldName);
+
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Edit item'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(
+              labelText: 'Item name',
+            ),
+            onSubmitted: (value) {
+              final trimmed = value.trim();
+              if (trimmed.isNotEmpty) {
+                Navigator.pop(dialogContext, trimmed);
+              }
+            },
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final trimmed = controller.text.trim();
+                if (trimmed.isNotEmpty) {
+                  Navigator.pop(dialogContext, trimmed);
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        );
+      },
+    );
+
+    controller.dispose();
+
+    if (newName == null || !mounted) return;
+
+    setState(() {
+      _currentList[category]![index] = newName;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Item updated')),
+    );
+  }
+
+  // DELETE ITEM
+  Future<void> _deleteItem(String category, int index) async {
+    final item = _currentList[category]![index];
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete item?'),
+        content: Text('Remove "$item" from $_selectedWeekday?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+            ),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
 
     setState(() {
       _currentList[category]!.removeAt(index);
@@ -124,12 +256,16 @@ class _ListsScreenState extends State<ListsScreen> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('$removedItem removed'),
+        content: Text('$item deleted'),
         action: SnackBarAction(
           label: 'Undo',
           onPressed: () {
             setState(() {
-              _currentList[category]!.insert(index, removedItem);
+              final list = _currentList[category]!;
+              list.insert(
+                index.clamp(0, list.length),
+                item,
+              );
             });
           },
         ),
@@ -137,23 +273,150 @@ class _ListsScreenState extends State<ListsScreen> {
     );
   }
 
-  void _applyTemplate() {
+  // DRAG-AND-DROP REORDERING
+  void _reorderItems(
+    String category,
+    int oldIndex,
+    int newIndex,
+  ) {
     setState(() {
-      _weekdayLists[_selectedWeekday] = {
-        'Books': [
-          'Fundamentals of Nursing',
-          'Anatomy and Physiology',
+      final items = _currentList[category]!;
+
+      if (newIndex > oldIndex) {
+        newIndex -= 1;
+      }
+
+      final item = items.removeAt(oldIndex);
+      items.insert(newIndex, item);
+    });
+  }
+
+  // TEMPLATE SELECTION SHEET
+  Future<void> _showTemplates() async {
+    final selectedTemplate = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Choose a template',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Select a ready-made checklist for $_selectedWeekday.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: _secondaryText(theme),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                ..._templates.keys.map((templateName) {
+                  return Card(
+                    elevation: 0,
+                    child: ListTile(
+                      leading: Icon(
+                        Icons.layers_outlined,
+                        color: _accent(theme),
+                      ),
+                      title: Text(
+                        templateName,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle: Text(
+                        '${_templateItemCount(templateName)} items',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () {
+                        Navigator.pop(sheetContext, templateName);
+                      },
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (selectedTemplate == null || !mounted) return;
+
+    await _confirmTemplateAction(selectedTemplate);
+  }
+
+  int _templateItemCount(String templateName) {
+    return _templates[templateName]!.values.fold<int>(
+      0,
+      (total, items) => total + items.length,
+    );
+  }
+
+  // MERGE / REPLACE / CANCEL
+  Future<void> _confirmTemplateAction(String templateName) async {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(templateName),
+        content: Text(
+          'How would you like to apply this template to $_selectedWeekday?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'cancel'),
+            child: const Text('Cancel'),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(dialogContext, 'merge'),
+            child: const Text('Merge'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, 'replace'),
+            child: const Text('Replace'),
+          ),
         ],
-        'Papers': [
-          'Nursing notes',
-          'Case study',
-        ],
-        'Equipment': [
-          'Stethoscope',
-          'Blood pressure cuff',
-          'Penlight',
-        ],
-      };
+      ),
+    );
+
+    if (action == null || action == 'cancel' || !mounted) return;
+
+    _applyTemplate(templateName, action);
+  }
+
+  void _applyTemplate(String templateName, String action) {
+    final template = _templates[templateName]!;
+
+    setState(() {
+      if (action == 'replace') {
+        for (final category in _categories) {
+          _currentList[category] = List<String>.from(
+            template[category] ?? [],
+          );
+        }
+      } else {
+        for (final category in _categories) {
+          final existingItems = _currentList[category]!;
+          final templateItems = template[category] ?? [];
+
+          for (final item in templateItems) {
+            if (!existingItems.contains(item)) {
+              existingItems.add(item);
+            }
+          }
+        }
+      }
 
       _expandedCategories.addAll(_categories);
     });
@@ -161,15 +424,15 @@ class _ListsScreenState extends State<ListsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          'Class Day Essentials applied to $_selectedWeekday',
+          action == 'merge'
+              ? '$templateName merged into $_selectedWeekday'
+              : '$templateName replaced $_selectedWeekday list',
         ),
       ),
     );
   }
 
   void _openToday() {
-    // ListsScreen is pushed from HomeScreen.
-    // Pop this screen to return to Home.
     if (Navigator.canPop(context)) {
       Navigator.pop(context);
     }
@@ -186,7 +449,6 @@ class _ListsScreenState extends State<ListsScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final accent = _accent(theme);
     final secondary = _secondaryText(theme);
 
     return Scaffold(
@@ -230,7 +492,7 @@ class _ListsScreenState extends State<ListsScreen> {
             ),
             const SizedBox(height: 22),
 
-            // Weekday selector
+            // WEEKDAY SELECTOR
             SizedBox(
               height: 44,
               child: ListView.separated(
@@ -258,11 +520,11 @@ class _ListsScreenState extends State<ListsScreen> {
                           ? FontWeight.w700
                           : FontWeight.w500,
                     ),
-                    selectedColor: accent,
+                    selectedColor: _accent(theme),
                     backgroundColor: theme.colorScheme.surface,
                     side: BorderSide(
                       color: selected
-                          ? accent
+                          ? _accent(theme)
                           : theme.colorScheme.outline,
                     ),
                     shape: const StadiumBorder(),
@@ -276,7 +538,7 @@ class _ListsScreenState extends State<ListsScreen> {
 
             const SizedBox(height: 20),
 
-            // Selected day and template
+            // SELECTED DAY CARD
             Card(
               color: theme.colorScheme.primaryContainer,
               elevation: 0,
@@ -299,15 +561,13 @@ class _ListsScreenState extends State<ListsScreen> {
                             style: TextStyle(
                               fontFamily: 'GochiHand',
                               fontSize: 25,
-                              color:
-                                  theme.colorScheme.onPrimaryContainer,
+                              color: theme.colorScheme.onPrimaryContainer,
                             ),
                           ),
                           Text(
-                            'Class Day Essentials',
+                            'Choose your class checklist',
                             style: TextStyle(
-                              color:
-                                  theme.colorScheme.onPrimaryContainer,
+                              color: theme.colorScheme.onPrimaryContainer,
                             ),
                           ),
                         ],
@@ -315,7 +575,7 @@ class _ListsScreenState extends State<ListsScreen> {
                     ),
                     const SizedBox(width: 8),
                     OutlinedButton.icon(
-                      onPressed: _applyTemplate,
+                      onPressed: _showTemplates,
                       icon: const Icon(
                         Icons.layers_outlined,
                         size: 18,
@@ -337,7 +597,6 @@ class _ListsScreenState extends State<ListsScreen> {
 
             const SizedBox(height: 20),
 
-            // Category sections
             for (final category in _categories)
               _buildCategoryCard(
                 theme: theme,
@@ -357,8 +616,7 @@ class _ListsScreenState extends State<ListsScreen> {
               style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(54),
                 backgroundColor: theme.colorScheme.primaryContainer,
-                foregroundColor:
-                    theme.colorScheme.onPrimaryContainer,
+                foregroundColor: theme.colorScheme.onPrimaryContainer,
                 shape: const StadiumBorder(),
               ),
             ),
@@ -453,12 +711,13 @@ class _ListsScreenState extends State<ListsScreen> {
               ),
             ),
           ),
+
           if (expanded) ...[
             Divider(
               height: 1,
-              color: theme.colorScheme.outline
-                  .withValues(alpha: 0.35),
+              color: theme.colorScheme.outline.withValues(alpha: 0.35),
             ),
+
             if (items.isEmpty)
               Padding(
                 padding: const EdgeInsets.all(18),
@@ -468,28 +727,70 @@ class _ListsScreenState extends State<ListsScreen> {
                 ),
               )
             else
-              for (int index = 0; index < items.length; index++)
-                ListTile(
-                  dense: true,
-                  leading: Icon(
-                    Icons.drag_indicator,
-                    color: secondary,
-                  ),
-                  title: Text(
-                    items[index],
-                    style: TextStyle(
-                      color: theme.colorScheme.onSurface,
-                    ),
-                  ),
-                  trailing: IconButton(
-                    tooltip: 'Delete ${items[index]}',
-                    onPressed: () => _deleteItem(category, index),
-                    icon: const Icon(
-                      Icons.delete_outline,
-                      color: Colors.redAccent,
-                    ),
-                  ),
-                ),
+              ReorderableListView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                buildDefaultDragHandles: false,
+                padding: EdgeInsets.zero,
+                itemCount: items.length,
+                onReorder: (oldIndex, newIndex) {
+                  _reorderItems(category, oldIndex, newIndex);
+                },
+                itemBuilder: (context, index) {
+                  final item = items[index];
+
+                  return Column(
+                    key: ValueKey('$category-$index-$item'),
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ListTile(
+                        dense: true,
+                        leading: ReorderableDragStartListener(
+                          index: index,
+                          child: Icon(
+                            Icons.drag_indicator,
+                            color: secondary,
+                          ),
+                        ),
+                        title: Text(
+                          item,
+                          style: TextStyle(
+                            color: theme.colorScheme.onSurface,
+                          ),
+                        ),
+                        onTap: () => _editItem(category, index),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: 'Edit $item',
+                              onPressed: () =>
+                                  _editItem(category, index),
+                              icon: const Icon(Icons.edit_outlined),
+                            ),
+                            IconButton(
+                              tooltip: 'Delete $item',
+                              onPressed: () =>
+                                  _deleteItem(category, index),
+                              icon: const Icon(
+                                Icons.delete_outline,
+                                color: Colors.redAccent,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (index != items.length - 1)
+                        Divider(
+                          height: 1,
+                          indent: 48,
+                          color: theme.colorScheme.outline
+                              .withValues(alpha: 0.15),
+                        ),
+                    ],
+                  );
+                },
+              ),
           ],
         ],
       ),
@@ -497,6 +798,7 @@ class _ListsScreenState extends State<ListsScreen> {
   }
 }
 
+// ADD ITEM DIALOG
 class _ListItemDialog extends StatefulWidget {
   const _ListItemDialog();
 

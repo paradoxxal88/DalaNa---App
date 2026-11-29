@@ -15,9 +15,16 @@ class DalaNaApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
+
+      // Light theme is the default.
       theme: AppTheme.light,
+
+      // Keep dark theme available for future theme switching.
       darkTheme: AppTheme.dark,
-      themeMode: ThemeMode.system,
+
+      // Always use light mode for now.
+      themeMode: ThemeMode.light,
+
       home: const WelcomeScreen(),
     );
   }
