@@ -64,122 +64,17 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
     String? existingItem,
     String? existingCategory,
   }) async {
-    final controller = TextEditingController(
-      text: existingItem ?? '',
-    );
-
-    String selectedCategory =
-        existingCategory ?? _selectedCategory;
-
-    final isEditing = existingItem != null;
-
     final result = await showDialog<Map<String, String>>(
       context: context,
       builder: (dialogContext) {
-        final theme = Theme.of(dialogContext);
-
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              title: Text(
-                isEditing ? 'Edit Item' : 'Add Item',
-              ),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: controller,
-                    autofocus: true,
-                    textCapitalization: TextCapitalization.sentences,
-                    decoration: const InputDecoration(
-                      labelText: 'Item name',
-                      hintText: 'e.g. Fundamentals of Nursing',
-                      prefixIcon: Icon(Icons.edit_outlined),
-                    ),
-                    onSubmitted: (_) {
-                      final name = controller.text.trim();
-
-                      if (name.isNotEmpty) {
-                        Navigator.pop(
-                          dialogContext,
-                          {
-                            'name': name,
-                            'category': selectedCategory,
-                          },
-                        );
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 18),
-                  Text(
-                    'Category',
-                    style: theme.textTheme.labelLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  DropdownButtonFormField<String>(
-                    initialValue: selectedCategory,
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(
-                        Icons.category_outlined,
-                      ),
-                    ),
-                    items: _categories.map((category) {
-                      return DropdownMenuItem(
-                        value: category,
-                        child: Text(category),
-                      );
-                    }).toList(),
-                    onChanged: (value) {
-                      if (value != null) {
-                        setDialogState(() {
-                          selectedCategory = value;
-                        });
-                      }
-                    },
-                  ),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () {
-                    Navigator.pop(dialogContext);
-                  },
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  onPressed: () {
-                    final name = controller.text.trim();
-
-                    if (name.isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Please enter an item name.',
-                          ),
-                        ),
-                      );
-                      return;
-                    }
-
-                    Navigator.pop(
-                      dialogContext,
-                      {
-                        'name': name,
-                        'category': selectedCategory,
-                      },
-                    );
-                  },
-                  child: Text(isEditing ? 'Save Changes' : 'Add Item'),
-                ),
-              ],
-            );
-          },
+        return _TemplateItemDialog(
+          existingItem: existingItem,
+          existingCategory: existingCategory,
+          categories: _categories,
+          initialCategory: _selectedCategory,
         );
       },
     );
-
-    controller.dispose();
 
     if (!mounted || result == null) return;
 
@@ -187,7 +82,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
       final newName = result['name']!;
       final newCategory = result['category']!;
 
-      if (isEditing) {
+      if (existingItem != null && existingCategory != null) {
         _items[existingCategory]!.remove(existingItem);
       }
 
@@ -754,6 +649,130 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _TemplateItemDialog extends StatefulWidget {
+  final String? existingItem;
+  final String? existingCategory;
+  final List<String> categories;
+  final String initialCategory;
+
+  const _TemplateItemDialog({
+    this.existingItem,
+    this.existingCategory,
+    required this.categories,
+    required this.initialCategory,
+  });
+
+  @override
+  State<_TemplateItemDialog> createState() =>
+      _TemplateItemDialogState();
+}
+
+class _TemplateItemDialogState
+    extends State<_TemplateItemDialog> {
+  late final TextEditingController _controller;
+  late String _selectedCategory;
+
+  bool get _isEditing => widget.existingItem != null;
+
+  @override
+  void initState() {
+    super.initState();
+
+    _controller = TextEditingController(
+      text: widget.existingItem ?? '',
+    );
+
+    _selectedCategory =
+        widget.existingCategory ?? widget.initialCategory;
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final name = _controller.text.trim();
+
+    if (name.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter an item name.'),
+        ),
+      );
+      return;
+    }
+
+    Navigator.pop(
+      context,
+      {
+        'name': name,
+        'category': _selectedCategory,
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(_isEditing ? 'Edit Item' : 'Add Item'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(
+              labelText: 'Item name',
+              hintText: 'e.g. Fundamentals of Nursing',
+              prefixIcon: Icon(Icons.edit_outlined),
+            ),
+            onSubmitted: (_) => _save(),
+          ),
+          const SizedBox(height: 18),
+          const Text(
+            'Category',
+            style: TextStyle(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<String>(
+            initialValue: _selectedCategory,
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.category_outlined),
+            ),
+            items: widget.categories.map((category) {
+              return DropdownMenuItem(
+                value: category,
+                child: Text(category),
+              );
+            }).toList(),
+            onChanged: (value) {
+              if (value != null) {
+                setState(() {
+                  _selectedCategory = value;
+                });
+              }
+            },
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _save,
+          child: Text(_isEditing ? 'Save Changes' : 'Add Item'),
+        ),
+      ],
     );
   }
 }

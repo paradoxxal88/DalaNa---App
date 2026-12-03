@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_colors.dart';
+import '../services/template_service.dart';
 
 import 'template/template_screen.dart';
 
@@ -69,56 +70,8 @@ class _ListsScreenState extends State<ListsScreen> {
     'Equipment',
   };
 
-  final Map<String, Map<String, List<String>>> _templates = {
-    'Class Day Essentials': {
-      'Books': [
-        'Fundamentals of Nursing',
-        'Anatomy and Physiology',
-      ],
-      'Papers': [
-        'Nursing notes',
-        'Case study',
-      ],
-      'Equipment': [
-        'Stethoscope',
-        'Blood pressure cuff',
-        'Penlight',
-      ],
-    },
-    'Laboratory Day': {
-      'Books': [
-        'Laboratory manual',
-        'Related textbook',
-      ],
-      'Papers': [
-        'Laboratory worksheet',
-        'Lab notes',
-      ],
-      'Equipment': [
-        'Lab gown',
-        'Gloves',
-        'Stethoscope',
-        'Pen',
-      ],
-    },
-    'Duty Day Essentials': {
-      'Books': [
-        'Nursing reference book',
-      ],
-      'Papers': [
-        'Patient care plan',
-        'Duty notes',
-        'Clinical forms',
-      ],
-      'Equipment': [
-        'Stethoscope',
-        'Watch with second hand',
-        'Penlight',
-        'Medical scissors',
-        'Ballpen',
-      ],
-    },
-  };
+  Map<String, Map<String, List<String>>> get _templates =>
+      TemplateService.templates;
 
   String get _selectedWeekday => _weekdays[_selectedDay];
 
@@ -356,10 +309,7 @@ class _ListsScreenState extends State<ListsScreen> {
   }
 
   int _templateItemCount(String templateName) {
-    return _templates[templateName]!.values.fold<int>(
-      0,
-      (total, items) => total + items.length,
-    );
+    return TemplateService.itemCount(templateName);
   }
 
   // MERGE / REPLACE / CANCEL
@@ -394,7 +344,16 @@ class _ListsScreenState extends State<ListsScreen> {
   }
 
   void _applyTemplate(String templateName, String action) {
-    final template = _templates[templateName]!;
+    final template = TemplateService.getTemplate(templateName);
+
+    if (template == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This template could not be found.'),
+        ),
+      );
+      return;
+    }
 
     setState(() {
       if (action == 'replace') {

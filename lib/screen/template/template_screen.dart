@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import '../../theme/app_colors.dart';
 import 'create_template.dart';
+import '../../services/template_service.dart';
+
 
 class TemplatesScreen extends StatefulWidget {
   const TemplatesScreen({super.key});
@@ -12,64 +14,11 @@ class TemplatesScreen extends StatefulWidget {
 }
 
 class _TemplatesScreenState extends State<TemplatesScreen> {
-  static const List<String> _categories = [
-    'Books',
-    'Papers',
-    'Equipment',
-  ];
+  static const List<String> _categories =
+      TemplateService.categories;
 
-  // Temporary sample templates.
-  // These will eventually come from the shared local database.
-  final Map<String, Map<String, List<String>>> _templates = {
-    'Class Day Essentials': {
-      'Books': [
-        'Fundamentals of Nursing',
-        'Anatomy and Physiology',
-      ],
-      'Papers': [
-        'Nursing notes',
-        'Case study',
-      ],
-      'Equipment': [
-        'Stethoscope',
-        'Blood pressure cuff',
-        'Penlight',
-      ],
-    },
-    'Laboratory Day': {
-      'Books': [
-        'Laboratory manual',
-        'Related textbook',
-      ],
-      'Papers': [
-        'Laboratory worksheet',
-        'Lab notes',
-      ],
-      'Equipment': [
-        'Lab gown',
-        'Gloves',
-        'Stethoscope',
-        'Pen',
-      ],
-    },
-    'Duty Day Essentials': {
-      'Books': [
-        'Nursing reference book',
-      ],
-      'Papers': [
-        'Patient care plan',
-        'Duty notes',
-        'Clinical forms',
-      ],
-      'Equipment': [
-        'Stethoscope',
-        'Watch with second hand',
-        'Penlight',
-        'Medical scissors',
-        'Ballpen',
-      ],
-    },
-  };
+  Map<String, Map<String, List<String>>> get _templates =>
+      TemplateService.templates;
 
   Color _accent(ThemeData theme) {
     return theme.brightness == Brightness.light
@@ -84,10 +33,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
   }
 
   int _itemCount(String templateName) {
-    return _templates[templateName]!.values.fold<int>(
-      0,
-      (total, items) => total + items.length,
-    );
+    return TemplateService.itemCount(templateName);
   }
 
   IconData _categoryIcon(String category) {
@@ -115,7 +61,17 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     final templateName = result['name'] as String;
     final rawItems = result['items'] as Map<String, dynamic>;
 
-    if (_templates.containsKey(templateName)) {
+    final templateItems = <String, List<String>>{
+      for (final category in _categories)
+        category: List<String>.from(rawItems[category] as List),
+    };
+
+    final saved = TemplateService.addTemplate(
+      templateName,
+      templateItems,
+    );
+
+    if (!saved) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('A template with this name already exists.'),
@@ -124,12 +80,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
       return;
     }
 
-    setState(() {
-      _templates[templateName] = {
-        for (final category in _categories)
-          category: List<String>.from(rawItems[category] as List),
-      };
-    });
+    setState(() {});
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
