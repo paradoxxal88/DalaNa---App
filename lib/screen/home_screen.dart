@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../theme/app_colors.dart';
 import 'lists_screen.dart';
+import 'template/template_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -111,10 +112,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   int get _remaining => _totalItems - _completedItems;
 
-  int get _progress => _totalItems == 0
-      ? 0
-      : ((_completedItems / _totalItems) * 100).round();
-
   String _greeting() {
     final hour = DateTime.now().hour;
 
@@ -218,6 +215,15 @@ class _HomeScreenState extends State<HomeScreen> {
       context,
       MaterialPageRoute(
         builder: (_) => const ListsScreen(),
+      ),
+    );
+  }
+
+  void _openTemplates() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const TemplatesScreen(),
       ),
     );
   }
@@ -369,6 +375,8 @@ class _HomeScreenState extends State<HomeScreen> {
             }
           } else if (index == 1) {
             _openLists();
+          } else if (index == 2) {
+            _openTemplates();
           } else {
             _showComingSoon();
           }
@@ -822,7 +830,7 @@ class _HomeAddItemDialogState
           ),
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
-            value: _category,
+            initialValue: _category,
             decoration: const InputDecoration(
               labelText: 'Category',
             ),

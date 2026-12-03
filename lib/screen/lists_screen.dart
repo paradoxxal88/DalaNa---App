@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_colors.dart';
 
+import 'template/template_screen.dart';
+
 class ListsScreen extends StatefulWidget {
   const ListsScreen({super.key});
 
@@ -282,10 +284,6 @@ class _ListsScreenState extends State<ListsScreen> {
     setState(() {
       final items = _currentList[category]!;
 
-      if (newIndex > oldIndex) {
-        newIndex -= 1;
-      }
-
       final item = items.removeAt(oldIndex);
       items.insert(newIndex, item);
     });
@@ -498,7 +496,7 @@ class _ListsScreenState extends State<ListsScreen> {
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: _weekdays.length,
-                separatorBuilder: (_, __) =>
+                separatorBuilder: (_, _) =>
                     const SizedBox(width: 8),
                 itemBuilder: (context, index) {
                   final selected = index == _selectedDay;
@@ -628,7 +626,14 @@ class _ListsScreenState extends State<ListsScreen> {
         onDestinationSelected: (index) {
           if (index == 0) {
             _openToday();
-          } else if (index > 1) {
+          } else if (index == 2) {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => const TemplatesScreen(),
+              ),
+            );
+          } else if (index == 3) {
             _showComingSoon();
           }
         },
@@ -733,7 +738,7 @@ class _ListsScreenState extends State<ListsScreen> {
                 buildDefaultDragHandles: false,
                 padding: EdgeInsets.zero,
                 itemCount: items.length,
-                onReorder: (oldIndex, newIndex) {
+                onReorderItem: (oldIndex, newIndex) {
                   _reorderItems(category, oldIndex, newIndex);
                 },
                 itemBuilder: (context, index) {
@@ -865,7 +870,7 @@ class _ListItemDialogState extends State<_ListItemDialog> {
           ),
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
-            value: _category,
+            initialValue: _category,
             decoration: const InputDecoration(
               labelText: 'Category',
             ),
