@@ -1,24 +1,22 @@
-
 import 'package:flutter/material.dart';
 
+import '../../models/app_categories.dart';
+import '../../models/template.dart';
 import '../../theme/app_colors.dart';
 
 class CreateTemplateScreen extends StatefulWidget {
-  const CreateTemplateScreen({super.key});
+  const CreateTemplateScreen({super.key, this.initialTemplate});
+
+  final Template? initialTemplate;
 
   @override
-  State<CreateTemplateScreen> createState() =>
-      _CreateTemplateScreenState();
+  State<CreateTemplateScreen> createState() => _CreateTemplateScreenState();
 }
 
 class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
   final _nameController = TextEditingController();
 
-  static const List<String> _categories = [
-    'Books',
-    'Papers',
-    'Equipment',
-  ];
+  static const List<String> _categories = AppCategories.values;
 
   static const Map<String, IconData> _categoryIcons = {
     'Books': Icons.menu_book_outlined,
@@ -33,6 +31,24 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
     'Papers': [],
     'Equipment': [],
   };
+
+  bool get _isEditing => widget.initialTemplate != null;
+
+  @override
+  void initState() {
+    super.initState();
+
+    final template = widget.initialTemplate;
+    if (template == null) return;
+
+    _nameController.text = template.name;
+    for (final category in _categories) {
+      _items[category] = template.items
+          .where((item) => item.category == category)
+          .map((item) => item.name)
+          .toList();
+    }
+  }
 
   Color _accent(ThemeData theme) {
     return theme.brightness == Brightness.light
@@ -92,10 +108,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
   }
 
   // DELETE AN ITEM
-  Future<void> _deleteItem(
-    String category,
-    String item,
-  ) async {
+  Future<void> _deleteItem(String category, String item) async {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
@@ -138,18 +151,14 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
 
     if (templateName.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please enter a template name.'),
-        ),
+        const SnackBar(content: Text('Please enter a template name.')),
       );
       return;
     }
 
     if (_totalItems == 0) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please add at least one item.'),
-        ),
+        const SnackBar(content: Text('Please add at least one item.')),
       );
       return;
     }
@@ -203,18 +212,13 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
                   const SizedBox(height: 4),
                   Text(
                     '$_totalItems items included',
-                    style: TextStyle(
-                      color: _secondaryText(theme),
-                    ),
+                    style: TextStyle(color: _secondaryText(theme)),
                   ),
                   const SizedBox(height: 20),
                   for (final category in _categories) ...[
                     Row(
                       children: [
-                        Icon(
-                          _categoryIcons[category],
-                          color: _accent(theme),
-                        ),
+                        Icon(_categoryIcons[category], color: _accent(theme)),
                         const SizedBox(width: 10),
                         Text(
                           category,
@@ -225,51 +229,35 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
                         const Spacer(),
                         Text(
                           '${_items[category]!.length}',
-                          style: TextStyle(
-                            color: _secondaryText(theme),
-                          ),
+                          style: TextStyle(color: _secondaryText(theme)),
                         ),
                       ],
                     ),
                     const SizedBox(height: 8),
                     if (_items[category]!.isEmpty)
                       Padding(
-                        padding: const EdgeInsets.only(
-                          left: 34,
-                          bottom: 12,
-                        ),
+                        padding: const EdgeInsets.only(left: 34, bottom: 12),
                         child: Text(
                           'No items added',
-                          style: TextStyle(
-                            color: _secondaryText(theme),
-                          ),
+                          style: TextStyle(color: _secondaryText(theme)),
                         ),
                       )
                     else
-                      ..._items[category]!.asMap().entries.map(
-                        (entry) {
-                          return Padding(
-                            padding: const EdgeInsets.only(
-                              left: 34,
-                              bottom: 9,
-                            ),
-                            child: Row(
-                              children: [
-                                Text(
-                                  '${entry.key + 1}.',
-                                  style: TextStyle(
-                                    color: _secondaryText(theme),
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(entry.value),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
+                      ..._items[category]!.asMap().entries.map((entry) {
+                        return Padding(
+                          padding: const EdgeInsets.only(left: 34, bottom: 9),
+                          child: Row(
+                            children: [
+                              Text(
+                                '${entry.key + 1}.',
+                                style: TextStyle(color: _secondaryText(theme)),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(child: Text(entry.value)),
+                            ],
+                          ),
+                        );
+                      }),
                     const SizedBox(height: 12),
                   ],
                 ],
@@ -291,10 +279,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
       appBar: AppBar(
         title: const Text(
           'DalaNa',
-          style: TextStyle(
-            fontFamily: 'GochiHand',
-            fontSize: 27,
-          ),
+          style: TextStyle(fontFamily: 'GochiHand', fontSize: 27),
         ),
         leading: IconButton(
           onPressed: () => Navigator.pop(context),
@@ -308,7 +293,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
             Text(
-              'Create Template',
+              _isEditing ? 'Edit Template' : 'Create Template',
               style: TextStyle(
                 fontFamily: 'GochiHand',
                 fontSize: 34,
@@ -317,11 +302,10 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Build a reusable checklist for your school routine.',
-              style: TextStyle(
-                color: secondary,
-                fontSize: 14,
-              ),
+              _isEditing
+                  ? 'Update this reusable checklist for your school routine.'
+                  : 'Build a reusable checklist for your school routine.',
+              style: TextStyle(color: secondary, fontSize: 14),
             ),
 
             const SizedBox(height: 24),
@@ -370,10 +354,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
             const SizedBox(height: 6),
             Text(
               'Add the materials you want to include in this template.',
-              style: TextStyle(
-                color: secondary,
-                fontSize: 13,
-              ),
+              style: TextStyle(color: secondary, fontSize: 13),
             ),
 
             const SizedBox(height: 16),
@@ -386,10 +367,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
                 prefixIcon: Icon(Icons.category_outlined),
               ),
               items: _categories.map((category) {
-                return DropdownMenuItem(
-                  value: category,
-                  child: Text(category),
-                );
+                return DropdownMenuItem(value: category, child: Text(category));
               }).toList(),
               onChanged: (value) {
                 if (value != null) {
@@ -420,16 +398,10 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
             for (final category in _categories)
               if (_items[category]!.isNotEmpty) ...[
                 Padding(
-                  padding: const EdgeInsets.only(
-                    top: 8,
-                    bottom: 8,
-                  ),
+                  padding: const EdgeInsets.only(top: 8, bottom: 8),
                   child: Row(
                     children: [
-                      Icon(
-                        _categoryIcons[category],
-                        color: accent,
-                      ),
+                      Icon(_categoryIcons[category], color: accent),
                       const SizedBox(width: 10),
                       Text(
                         category,
@@ -440,10 +412,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
                       const Spacer(),
                       Text(
                         '${_items[category]!.length} items',
-                        style: TextStyle(
-                          color: secondary,
-                          fontSize: 12,
-                        ),
+                        style: TextStyle(color: secondary, fontSize: 12),
                       ),
                     ],
                   ),
@@ -453,25 +422,26 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
                   clipBehavior: Clip.antiAlias,
                   child: Column(
                     children: [
-                      for (int index = 0;
-                          index < _items[category]!.length;
-                          index++) ...[
+                      for (
+                        int index = 0;
+                        index < _items[category]!.length;
+                        index++
+                      ) ...[
                         if (index > 0)
                           Divider(
                             height: 1,
-                            color: theme.colorScheme.outline
-                                .withValues(alpha: 0.2),
+                            color: theme.colorScheme.outline.withValues(
+                              alpha: 0.2,
+                            ),
                           ),
                         ListTile(
                           leading: CircleAvatar(
                             radius: 15,
-                            backgroundColor:
-                                theme.colorScheme.primaryContainer,
+                            backgroundColor: theme.colorScheme.primaryContainer,
                             child: Text(
                               '${index + 1}',
                               style: TextStyle(
-                                color: theme.colorScheme
-                                    .onPrimaryContainer,
+                                color: theme.colorScheme.onPrimaryContainer,
                                 fontWeight: FontWeight.bold,
                                 fontSize: 12,
                               ),
@@ -479,9 +449,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
                           ),
                           title: Text(
                             _items[category]![index],
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w500,
-                            ),
+                            style: const TextStyle(fontWeight: FontWeight.w500),
                           ),
                           trailing: PopupMenuButton<String>(
                             tooltip: 'Item options',
@@ -540,8 +508,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
                   color: theme.colorScheme.surfaceContainerLow,
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(
-                    color: theme.colorScheme.outline
-                        .withValues(alpha: 0.3),
+                    color: theme.colorScheme.outline.withValues(alpha: 0.3),
                   ),
                 ),
                 child: Column(
@@ -629,11 +596,9 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
             FilledButton.icon(
               onPressed: _saveTemplate,
               icon: const Icon(Icons.save_outlined),
-              label: const Text(
-                'Save Template',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                ),
+              label: Text(
+                _isEditing ? 'Save Changes' : 'Save Template',
+                style: TextStyle(fontWeight: FontWeight.bold),
               ),
               style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(54),
@@ -667,12 +632,10 @@ class _TemplateItemDialog extends StatefulWidget {
   });
 
   @override
-  State<_TemplateItemDialog> createState() =>
-      _TemplateItemDialogState();
+  State<_TemplateItemDialog> createState() => _TemplateItemDialogState();
 }
 
-class _TemplateItemDialogState
-    extends State<_TemplateItemDialog> {
+class _TemplateItemDialogState extends State<_TemplateItemDialog> {
   late final TextEditingController _controller;
   late String _selectedCategory;
 
@@ -682,12 +645,9 @@ class _TemplateItemDialogState
   void initState() {
     super.initState();
 
-    _controller = TextEditingController(
-      text: widget.existingItem ?? '',
-    );
+    _controller = TextEditingController(text: widget.existingItem ?? '');
 
-    _selectedCategory =
-        widget.existingCategory ?? widget.initialCategory;
+    _selectedCategory = widget.existingCategory ?? widget.initialCategory;
   }
 
   @override
@@ -701,20 +661,12 @@ class _TemplateItemDialogState
 
     if (name.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please enter an item name.'),
-        ),
+        const SnackBar(content: Text('Please enter an item name.')),
       );
       return;
     }
 
-    Navigator.pop(
-      context,
-      {
-        'name': name,
-        'category': _selectedCategory,
-      },
-    );
+    Navigator.pop(context, {'name': name, 'category': _selectedCategory});
   }
 
   @override
@@ -737,10 +689,7 @@ class _TemplateItemDialogState
             onSubmitted: (_) => _save(),
           ),
           const SizedBox(height: 18),
-          const Text(
-            'Category',
-            style: TextStyle(fontWeight: FontWeight.w600),
-          ),
+          const Text('Category', style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
           DropdownButtonFormField<String>(
             initialValue: _selectedCategory,
@@ -748,10 +697,7 @@ class _TemplateItemDialogState
               prefixIcon: Icon(Icons.category_outlined),
             ),
             items: widget.categories.map((category) {
-              return DropdownMenuItem(
-                value: category,
-                child: Text(category),
-              );
+              return DropdownMenuItem(value: category, child: Text(category));
             }).toList(),
             onChanged: (value) {
               if (value != null) {

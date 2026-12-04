@@ -1,10 +1,19 @@
-
 import 'package:flutter/material.dart';
 
 import 'auth/welcome_screen.dart';
+import 'services/database_service.dart';
 import 'theme/app_theme.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  try {
+    await DatabaseService.instance.init();
+  } catch (error, stackTrace) {
+    debugPrint('Database initialization failed: $error');
+    debugPrintStack(stackTrace: stackTrace);
+  }
+
   runApp(const DalaNaApp());
 }
 

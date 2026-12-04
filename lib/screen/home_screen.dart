@@ -1,13 +1,20 @@
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../models/app_categories.dart';
+import '../models/checklist.dart';
+import '../models/checklist_item.dart';
+import '../models/model_utils.dart';
+import '../services/checklist_service.dart';
 import '../theme/app_colors.dart';
 import 'lists_screen.dart';
+import 'statistics_screen.dart';
 import 'template/template_screen.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.initialDate});
+
+  final DateTime? initialDate;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -15,61 +22,33 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   bool _showTomorrow = false;
+  bool _loading = true;
+  Object? _error;
+  late final DateTime _baseDate;
+  DayChecklist? _today;
+  DayChecklist? _tomorrow;
   final ScrollController _scrollController = ScrollController();
 
-  final Map<String, List<Map<String, dynamic>>> _checklists = {
-    'Today': [
-      {
-        'category': 'Books',
-        'items': [
-          {'name': 'Fundamentals of Nursing', 'done': false},
-          {'name': 'Anatomy and Physiology', 'done': true},
-        ],
-      },
-      {
-        'category': 'Papers',
-        'items': [
-          {'name': 'Nursing notes', 'done': false},
-          {'name': 'Case study', 'done': false},
-        ],
-      },
-      {
-        'category': 'Equipment',
-        'items': [
-          {'name': 'Stethoscope', 'done': true},
-          {'name': 'Blood pressure cuff', 'done': false},
-          {'name': 'Penlight', 'done': false},
-        ],
-      },
-    ],
-    'Tomorrow': [
-      {
-        'category': 'Books',
-        'items': [
-          {'name': 'Pharmacology textbook', 'done': false},
-          {'name': 'Nursing Fundamentals', 'done': false},
-        ],
-      },
-      {
-        'category': 'Papers',
-        'items': [
-          {'name': 'Lecture handouts', 'done': false},
-        ],
-      },
-      {
-        'category': 'Equipment',
-        'items': [
-          {'name': 'Stethoscope', 'done': false},
-          {'name': 'Medical scissors', 'done': false},
-        ],
-      },
-    ],
-  };
+  DateTime get _selectedDate {
+    return dateOnly(_baseDate.add(Duration(days: _showTomorrow ? 1 : 0)));
+  }
 
-  String get _dayKey => _showTomorrow ? 'Tomorrow' : 'Today';
+  DayChecklist? get _selectedDay => _showTomorrow ? _tomorrow : _today;
 
-  List<Map<String, dynamic>> get _currentChecklist =>
-      _checklists[_dayKey]!;
+  List<DayChecklistItem> get _selectedItems => _selectedDay?.items ?? const [];
+
+  Map<String, List<DayChecklistItem>> get _groupedItems {
+    final grouped = <String, List<DayChecklistItem>>{
+      for (final category in AppCategories.values)
+        category: <DayChecklistItem>[],
+    };
+
+    for (final item in _selectedItems) {
+      grouped.putIfAbsent(item.item.category, () => []).add(item);
+    }
+
+    return grouped;
+  }
 
   Color _accent(ThemeData theme) {
     return theme.brightness == Brightness.light
@@ -84,31 +63,20 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   int _itemCount(bool tomorrow) {
-    final key = tomorrow ? 'Tomorrow' : 'Today';
-
-    return _checklists[key]!.fold<int>(
-      0,
-      (total, category) =>
-          total + (category['items'] as List).length,
-    );
+    final day = tomorrow ? _tomorrow : _today;
+    return day?.items.length ?? 0;
   }
 
   int _completedCount(bool tomorrow) {
-    final key = tomorrow ? 'Tomorrow' : 'Today';
-
-    return _checklists[key]!.fold<int>(
-      0,
-      (total, category) =>
-          total +
-          (category['items'] as List)
-              .where((item) => item['done'] == true)
-              .length,
-    );
+    final day = tomorrow ? _tomorrow : _today;
+    return day?.completedCount ?? 0;
   }
 
-  int get _totalItems => _itemCount(_showTomorrow);
+  int get _totalItems => _selectedItems.length;
 
-  int get _completedItems => _completedCount(_showTomorrow);
+  int get _completedItems {
+    return _selectedItems.where((item) => item.isCompleted).length;
+  }
 
   int get _remaining => _totalItems - _completedItems;
 
@@ -121,17 +89,67 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String _formattedDate(DateTime date) {
-    const weekdays = [
-      'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun',
-    ];
+    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
     const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
 
     return '${weekdays[date.weekday - 1]}, '
         '${months[date.month - 1]} ${date.day}, ${date.year}';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _baseDate = widget.initialDate ?? DateTime.now();
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+
+    try {
+      final todayDate = dateOnly(_baseDate);
+      final tomorrowDate = todayDate.add(const Duration(days: 1));
+
+      final today = await ChecklistService.instance.getDayChecklist(todayDate);
+      final tomorrow = await ChecklistService.instance.getDayChecklist(
+        tomorrowDate,
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _today = today;
+        _tomorrow = tomorrow;
+        _loading = false;
+        _error = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+
+      setState(() {
+        _loading = false;
+        _error = error;
+      });
+    }
   }
 
   @override
@@ -140,16 +158,14 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  void _toggleItem(Map<String, dynamic> item, bool? value) {
+  Future<void> _toggleItem(DayChecklistItem dayItem, bool? value) async {
     final newValue = value ?? false;
+    if (dayItem.isCompleted == newValue) return;
 
-    if (item['done'] == newValue) return;
+    final previousValue = dayItem.isCompleted;
+    final date = _selectedDate;
 
-    final previousValue = item['done'] as bool;
-
-    setState(() {
-      item['done'] = newValue;
-    });
+    _setItemCompleted(dayItem.item.id, newValue);
 
     if (newValue) {
       HapticFeedback.lightImpact();
@@ -161,24 +177,87 @@ class _HomeScreenState extends State<HomeScreen> {
         SnackBar(
           content: Text(
             newValue
-                ? 'Packed: ${item['name']}'
-                : 'Unpacked: ${item['name']}',
+                ? 'Packed: ${dayItem.item.name}'
+                : 'Unpacked: ${dayItem.item.name}',
           ),
+          persist: false,
+          duration: const Duration(seconds: 4),
           action: SnackBarAction(
             label: 'Undo',
             onPressed: () {
               if (!mounted) return;
-
-              setState(() {
-                item['done'] = previousValue;
-              });
+              _setItemCompleted(dayItem.item.id, previousValue);
+              _persistCompletion(
+                date: date,
+                item: dayItem.item,
+                isCompleted: previousValue,
+              );
             },
           ),
         ),
       );
+
+    await _persistCompletion(
+      date: date,
+      item: dayItem.item,
+      isCompleted: newValue,
+    );
+  }
+
+  void _setItemCompleted(int itemId, bool isCompleted) {
+    setState(() {
+      DayChecklist? updateDay(DayChecklist? day) {
+        if (day == null) return null;
+        return DayChecklist(
+          date: day.date,
+          checklist: day.checklist,
+          items: day.items
+              .map(
+                (item) => item.item.id == itemId
+                    ? item.copyWith(isCompleted: isCompleted)
+                    : item,
+              )
+              .toList(),
+        );
+      }
+
+      if (_showTomorrow) {
+        _tomorrow = updateDay(_tomorrow);
+      } else {
+        _today = updateDay(_today);
+      }
+    });
+  }
+
+  Future<void> _persistCompletion({
+    required DateTime date,
+    required ChecklistItem item,
+    required bool isCompleted,
+  }) async {
+    try {
+      await ChecklistService.instance.setItemCompleted(
+        date: date,
+        item: item,
+        isCompleted: isCompleted,
+      );
+    } catch (error) {
+      if (!mounted) return;
+
+      _setItemCompleted(item.id, !isCompleted);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Could not save item: $error')));
+    }
   }
 
   Future<void> _addItem() async {
+    final date = _selectedDate;
+    if (date.weekday > DateTime.saturday) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No checklist is scheduled on Sunday.')),
+      );
+      return;
+    }
+
     final result = await showDialog<Map<String, String>>(
       context: context,
       builder: (_) => const _HomeAddItemDialog(),
@@ -186,53 +265,62 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (result == null || !mounted) return;
 
-    setState(() {
-      final categories = _currentChecklist;
-      final categoryName = result['category']!;
-
-      final index = categories.indexWhere(
-        (category) => category['category'] == categoryName,
+    final day = _selectedDay;
+    final checklist = day?.checklist;
+    if (checklist == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This checklist is not available.')),
       );
+      return;
+    }
 
-      final newItem = <String, dynamic>{
-        'name': result['name']!,
-        'done': false,
-      };
-
-      if (index == -1) {
-        categories.add({
-          'category': categoryName,
-          'items': <Map<String, dynamic>>[newItem],
-        });
-      } else {
-        (categories[index]['items'] as List).add(newItem);
-      }
-    });
+    try {
+      await ChecklistService.instance.addItem(
+        checklistId: checklist.id,
+        category: result['category']!,
+        name: result['name']!,
+      );
+      await _loadData();
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Could not add item: $error')));
+    }
   }
 
-  void _openLists() {
-    Navigator.push(
+  Future<void> _openLists() async {
+    await Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => const ListsScreen(),
-      ),
+      MaterialPageRoute(builder: (_) => const ListsScreen()),
     );
+    if (mounted) {
+      await _loadData();
+    }
   }
 
-  void _openTemplates() {
-    Navigator.push(
+  Future<void> _openTemplates() async {
+    await Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => const TemplatesScreen(),
-      ),
+      MaterialPageRoute(builder: (_) => const TemplatesScreen()),
     );
+    if (mounted) {
+      await _loadData();
+    }
+  }
+
+  Future<void> _openStatistics() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const StatisticsScreen()),
+    );
+    if (mounted) {
+      await _loadData();
+    }
   }
 
   void _showComingSoon() {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('This section is coming soon'),
-      ),
+      const SnackBar(content: Text('This section is coming soon')),
     );
   }
 
@@ -241,19 +329,14 @@ class _HomeScreenState extends State<HomeScreen> {
     final theme = Theme.of(context);
     final secondary = _secondaryText(theme);
 
-    final date = DateTime.now().add(
-      Duration(days: _showTomorrow ? 1 : 0),
-    );
+    final date = _selectedDate;
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         title: const Text(
           'DalaNa',
-          style: TextStyle(
-            fontFamily: 'GochiHand',
-            fontSize: 27,
-          ),
+          style: TextStyle(fontFamily: 'GochiHand', fontSize: 27),
         ),
         actions: [
           IconButton(
@@ -295,10 +378,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   const SizedBox(width: 8),
                   Text(
                     _formattedDate(date),
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: secondary,
-                    ),
+                    style: TextStyle(fontSize: 14, color: secondary),
                   ),
                 ],
               ),
@@ -321,23 +401,29 @@ class _HomeScreenState extends State<HomeScreen> {
 
               Text(
                 'Check your essentials before heading out.',
-                style: TextStyle(
-                  fontSize: 14,
-                  color: secondary,
-                ),
+                style: TextStyle(fontSize: 14, color: secondary),
               ),
               const SizedBox(height: 16),
 
-              if (_currentChecklist.isEmpty)
+              if (_loading)
+                _buildLoadingState(theme, secondary)
+              else if (_error != null)
+                _buildErrorState(theme, secondary)
+              else if (_selectedItems.isEmpty)
                 _buildEmptyState(theme, secondary)
               else
-                ..._currentChecklist.map(
-                  (category) => _buildCategoryCard(
-                    theme,
-                    category['category'] as String,
-                    category['items'] as List<Map<String, dynamic>>,
-                  ),
-                ),
+                ...AppCategories.values
+                    .where(
+                      (category) =>
+                          (_groupedItems[category]?.isNotEmpty ?? false),
+                    )
+                    .map(
+                      (category) => _buildCategoryCard(
+                        theme,
+                        category,
+                        _groupedItems[category]!,
+                      ),
+                    ),
 
               const SizedBox(height: 4),
 
@@ -348,9 +434,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size(double.infinity, 52),
                   foregroundColor: _accent(theme),
-                  side: BorderSide(
-                    color: theme.colorScheme.outline,
-                  ),
+                  side: BorderSide(color: theme.colorScheme.outline),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),
                   ),
@@ -378,7 +462,7 @@ class _HomeScreenState extends State<HomeScreen> {
           } else if (index == 2) {
             _openTemplates();
           } else {
-            _showComingSoon();
+            _openStatistics();
           }
         },
         destinations: const [
@@ -428,40 +512,28 @@ class _HomeScreenState extends State<HomeScreen> {
         });
       },
       style: ButtonStyle(
-        minimumSize: const WidgetStatePropertyAll(
-          Size(0, 54),
-        ),
+        minimumSize: const WidgetStatePropertyAll(Size(0, 54)),
         padding: const WidgetStatePropertyAll(
           EdgeInsets.symmetric(horizontal: 8, vertical: 12),
         ),
         textStyle: const WidgetStatePropertyAll(
-          TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-          ),
+          TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
         ),
-        foregroundColor:
-            WidgetStateProperty.resolveWith((states) {
+        foregroundColor: WidgetStateProperty.resolveWith((states) {
           return states.contains(WidgetState.selected)
               ? theme.colorScheme.onPrimary
               : secondary;
         }),
-        backgroundColor:
-            WidgetStateProperty.resolveWith((states) {
+        backgroundColor: WidgetStateProperty.resolveWith((states) {
           return states.contains(WidgetState.selected)
               ? accent
               : theme.colorScheme.surface;
         }),
         side: WidgetStatePropertyAll(
-          BorderSide(
-            color: theme.colorScheme.outline
-                .withValues(alpha: 0.6),
-          ),
+          BorderSide(color: theme.colorScheme.outline.withValues(alpha: 0.6)),
         ),
         shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         ),
       ),
     );
@@ -471,28 +543,18 @@ class _HomeScreenState extends State<HomeScreen> {
     return _itemCount(tomorrow) - _completedCount(tomorrow);
   }
 
-  Widget _buildProgressCard(
-    ThemeData theme,
-    Color secondary,
-  ) {
-    final fraction =
-        _totalItems == 0 ? 0.0 : _completedItems / _totalItems;
+  Widget _buildProgressCard(ThemeData theme, Color secondary) {
+    final fraction = _totalItems == 0 ? 0.0 : _completedItems / _totalItems;
 
     final accent = _accent(theme);
-    final track =
-        theme.colorScheme.outline.withValues(alpha: 0.3);
+    final track = theme.colorScheme.outline.withValues(alpha: 0.3);
 
     return Card(
       margin: EdgeInsets.zero,
       elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(22),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
       child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: 14,
-          vertical: 20,
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final halfWidth = (constraints.maxWidth - 1) / 2;
@@ -507,14 +569,10 @@ class _HomeScreenState extends State<HomeScreen> {
                       width: size,
                       height: size,
                       child: TweenAnimationBuilder<double>(
-                        tween: Tween(
-                          begin: 0,
-                          end: fraction,
-                        ),
-                        duration:
-                            MediaQuery.disableAnimationsOf(context)
-                                ? Duration.zero
-                                : const Duration(milliseconds: 700),
+                        tween: Tween(begin: 0, end: fraction),
+                        duration: MediaQuery.disableAnimationsOf(context)
+                            ? Duration.zero
+                            : const Duration(milliseconds: 700),
                         curve: Curves.easeInOutCubic,
                         builder: (context, value, _) {
                           return Stack(
@@ -526,8 +584,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                   strokeWidth: 12,
                                   strokeCap: StrokeCap.round,
                                   backgroundColor: track,
-                                  valueColor:
-                                      AlwaysStoppedAnimation(accent),
+                                  valueColor: AlwaysStoppedAnimation(accent),
                                 ),
                               ),
                               Text(
@@ -548,16 +605,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 Container(
                   width: 1,
                   height: 120,
-                  color: theme.colorScheme.outline
-                      .withValues(alpha: 0.5),
+                  color: theme.colorScheme.outline.withValues(alpha: 0.5),
                 ),
                 SizedBox(
                   width: halfWidth,
                   child: Padding(
-                    padding: const EdgeInsets.only(
-                      left: 16,
-                      right: 4,
-                    ),
+                    padding: const EdgeInsets.only(left: 16, right: 4),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisAlignment: MainAxisAlignment.center,
@@ -584,12 +637,9 @@ class _HomeScreenState extends State<HomeScreen> {
                           _totalItems == 0
                               ? 'Add an item to begin.'
                               : _remaining == 0
-                                  ? 'All packed — you’re ready!'
-                                  : '$_remaining items left to pack',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: secondary,
-                          ),
+                              ? 'All packed — you’re ready!'
+                              : '$_remaining items left to pack',
+                          style: TextStyle(fontSize: 13, color: secondary),
                         ),
                       ],
                     ),
@@ -606,15 +656,13 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildCategoryCard(
     ThemeData theme,
     String category,
-    List<Map<String, dynamic>> items,
+    List<DayChecklistItem> items,
   ) {
     final secondary = _secondaryText(theme);
 
-    final completed =
-        items.where((item) => item['done'] == true).length;
+    final completed = items.where((item) => item.isCompleted).length;
 
-    final fraction =
-        items.isEmpty ? 0.0 : completed / items.length;
+    final fraction = items.isEmpty ? 0.0 : completed / items.length;
 
     final icon = switch (category) {
       'Books' => Icons.menu_book_outlined,
@@ -625,9 +673,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return Card(
       margin: const EdgeInsets.only(bottom: 14),
       elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -641,10 +687,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: theme.colorScheme.primaryContainer,
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Icon(
-                    icon,
-                    color: _accent(theme),
-                  ),
+                  child: Icon(icon, color: _accent(theme)),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -659,10 +702,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 Text(
                   '$completed/${items.length}',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: secondary,
-                  ),
+                  style: TextStyle(fontSize: 13, color: secondary),
                 ),
               ],
             ),
@@ -672,38 +712,34 @@ class _HomeScreenState extends State<HomeScreen> {
               child: LinearProgressIndicator(
                 value: fraction,
                 minHeight: 6,
-                backgroundColor: theme.colorScheme
-                    .primaryContainer
-                    .withValues(alpha: 0.6),
-                valueColor:
-                    AlwaysStoppedAnimation(_accent(theme)),
+                backgroundColor: theme.colorScheme.primaryContainer.withValues(
+                  alpha: 0.6,
+                ),
+                valueColor: AlwaysStoppedAnimation(_accent(theme)),
               ),
             ),
             const SizedBox(height: 8),
             for (final item in items)
               CheckboxListTile(
-                value: item['done'] == true,
+                value: item.isCompleted,
                 onChanged: (value) => _toggleItem(item, value),
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 0),
-                controlAffinity:
-                    ListTileControlAffinity.leading,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 0),
+                controlAffinity: ListTileControlAffinity.leading,
                 dense: true,
                 checkColor: theme.colorScheme.onPrimary,
-                fillColor:
-                    WidgetStateProperty.resolveWith((states) {
+                fillColor: WidgetStateProperty.resolveWith((states) {
                   return states.contains(WidgetState.selected)
                       ? _accent(theme)
                       : null;
                 }),
                 title: Text(
-                  item['name'] as String,
+                  item.item.name,
                   style: TextStyle(
                     fontSize: 14,
-                    color: item['done'] == true
+                    color: item.isCompleted
                         ? secondary
                         : theme.colorScheme.onSurface,
-                    decoration: item['done'] == true
+                    decoration: item.isCompleted
                         ? TextDecoration.lineThrough
                         : TextDecoration.none,
                     decorationColor: secondary,
@@ -716,40 +752,101 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildEmptyState(
-    ThemeData theme,
-    Color secondary,
-  ) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 16),
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          children: [
-            Icon(
-              Icons.inbox_outlined,
-              size: 42,
-              color: theme.colorScheme.outline,
+  Widget _buildLoadingState(ThemeData theme, Color secondary) {
+    return const SizedBox(
+      width: double.infinity,
+      child: Card(
+        margin: EdgeInsets.only(bottom: 16),
+        child: Padding(
+          padding: EdgeInsets.all(28),
+          child: Center(
+            child: SizedBox(
+              width: 30,
+              height: 30,
+              child: CircularProgressIndicator(strokeWidth: 3),
             ),
-            const SizedBox(height: 12),
-            Text(
-              'Nothing to pack ${_showTomorrow ? 'tomorrow' : 'today'}',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: theme.colorScheme.onSurface,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildErrorState(ThemeData theme, Color secondary) {
+    return SizedBox(
+      width: double.infinity,
+      child: Card(
+        margin: const EdgeInsets.only(bottom: 16),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              Icon(Icons.error_outline, size: 40, color: theme.colorScheme.error),
+              const SizedBox(height: 12),
+              Text(
+                'Could not load your checklist.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: theme.colorScheme.onSurface,
+                ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Tap “Add item” to start a checklist.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 14,
-                color: secondary,
+              const SizedBox(height: 6),
+              Text(
+                'Check your local database and try again.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, color: secondary),
               ),
-            ),
-          ],
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: _loadData,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmptyState(ThemeData theme, Color secondary) {
+    final isSunday = _selectedDate.weekday == DateTime.sunday;
+
+    return SizedBox(
+      width: double.infinity,
+      child: Card(
+        margin: const EdgeInsets.only(bottom: 16),
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(
+            children: [
+              Icon(
+                Icons.inbox_outlined,
+                size: 42,
+                color: theme.colorScheme.outline,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                isSunday
+                    ? 'No checklist on Sunday'
+                    : 'Nothing to pack ${_showTomorrow ? 'tomorrow' : 'today'}',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: theme.colorScheme.onSurface,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                isSunday
+                    ? 'Checklists are available Monday to Saturday.'
+                    : 'Tap “Add item” to start a checklist.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, color: secondary),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -760,20 +857,13 @@ class _HomeAddItemDialog extends StatefulWidget {
   const _HomeAddItemDialog();
 
   @override
-  State<_HomeAddItemDialog> createState() =>
-      _HomeAddItemDialogState();
+  State<_HomeAddItemDialog> createState() => _HomeAddItemDialogState();
 }
 
-class _HomeAddItemDialogState
-    extends State<_HomeAddItemDialog> {
-  static const _categories = [
-    'Books',
-    'Papers',
-    'Equipment',
-  ];
+class _HomeAddItemDialogState extends State<_HomeAddItemDialog> {
+  static const _categories = AppCategories.values;
 
-  final TextEditingController _nameController =
-      TextEditingController();
+  final TextEditingController _nameController = TextEditingController();
 
   String _category = 'Books';
   String? _error;
@@ -794,13 +884,7 @@ class _HomeAddItemDialogState
       return;
     }
 
-    Navigator.pop(
-      context,
-      {
-        'name': name,
-        'category': _category,
-      },
-    );
+    Navigator.pop(context, {'name': name, 'category': _category});
   }
 
   @override
@@ -831,15 +915,11 @@ class _HomeAddItemDialogState
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
             initialValue: _category,
-            decoration: const InputDecoration(
-              labelText: 'Category',
-            ),
+            decoration: const InputDecoration(labelText: 'Category'),
             items: _categories
                 .map(
-                  (category) => DropdownMenuItem(
-                    value: category,
-                    child: Text(category),
-                  ),
+                  (category) =>
+                      DropdownMenuItem(value: category, child: Text(category)),
                 )
                 .toList(),
             onChanged: (value) {
@@ -857,10 +937,7 @@ class _HomeAddItemDialogState
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        FilledButton(
-          onPressed: _submit,
-          child: const Text('Add'),
-        ),
+        FilledButton(onPressed: _submit, child: const Text('Add')),
       ],
     );
   }

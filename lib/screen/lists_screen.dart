@@ -1,9 +1,14 @@
-
 import 'package:flutter/material.dart';
 
-import '../theme/app_colors.dart';
+import '../models/app_categories.dart';
+import '../models/checklist.dart';
+import '../models/checklist_item.dart';
+import '../models/template.dart';
+import '../services/checklist_service.dart';
 import '../services/template_service.dart';
+import '../theme/app_colors.dart';
 
+import 'statistics_screen.dart';
 import 'template/template_screen.dart';
 
 class ListsScreen extends StatefulWidget {
@@ -23,60 +28,39 @@ class _ListsScreenState extends State<ListsScreen> {
     'Saturday',
   ];
 
-  static const List<String> _categories = [
-    'Books',
-    'Papers',
-    'Equipment',
-  ];
+  static const List<String> _categories = AppCategories.values;
 
   int _selectedDay = 0;
+  bool _loading = true;
+  Object? _error;
+  List<ChecklistWithItems> _weeklyChecklists = const [];
 
-  final Map<String, Map<String, List<String>>> _weekdayLists = {
-    'Monday': {
-      'Books': ['Fundamentals of Nursing', 'Anatomy and Physiology'],
-      'Papers': ['Nursing notes', 'Case study'],
-      'Equipment': ['Stethoscope', 'Blood pressure cuff', 'Penlight'],
-    },
-    'Tuesday': {
-      'Books': ['Pharmacology textbook'],
-      'Papers': ['Lecture handouts'],
-      'Equipment': ['Stethoscope', 'Medical scissors'],
-    },
-    'Wednesday': {
-      'Books': [],
-      'Papers': [],
-      'Equipment': [],
-    },
-    'Thursday': {
-      'Books': [],
-      'Papers': [],
-      'Equipment': [],
-    },
-    'Friday': {
-      'Books': [],
-      'Papers': [],
-      'Equipment': [],
-    },
-    'Saturday': {
-      'Books': [],
-      'Papers': [],
-      'Equipment': [],
-    },
-  };
-
-  final Set<String> _expandedCategories = {
-    'Books',
-    'Papers',
-    'Equipment',
-  };
-
-  Map<String, Map<String, List<String>>> get _templates =>
-      TemplateService.templates;
+  final Set<String> _expandedCategories = {'Books', 'Papers', 'Equipment'};
 
   String get _selectedWeekday => _weekdays[_selectedDay];
 
-  Map<String, List<String>> get _currentList =>
-      _weekdayLists[_selectedWeekday]!;
+  ChecklistWithItems? get _selectedChecklistData {
+    final weekday = _selectedDay + 1;
+    for (final data in _weeklyChecklists) {
+      if (data.checklist.weekday == weekday) return data;
+    }
+    return null;
+  }
+
+  Checklist? get _selectedChecklist => _selectedChecklistData?.checklist;
+
+  List<ChecklistItem> get _currentItems =>
+      _selectedChecklistData?.items ?? const [];
+
+  Map<String, List<ChecklistItem>> get _groupedCurrentItems {
+    final grouped = <String, List<ChecklistItem>>{
+      for (final category in _categories) category: <ChecklistItem>[],
+    };
+    for (final item in _currentItems) {
+      grouped.putIfAbsent(item.category, () => []).add(item);
+    }
+    return grouped;
+  }
 
   Color _accent(ThemeData theme) {
     return theme.brightness == Brightness.light
@@ -101,8 +85,42 @@ class _ListsScreenState extends State<ListsScreen> {
     }
   }
 
+  @override
+  void initState() {
+    super.initState();
+    _loadLists();
+  }
+
+  Future<void> _loadLists() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+
+    try {
+      final data = await ChecklistService.instance.getWeeklyChecklists();
+      if (!mounted) return;
+      setState(() {
+        _weeklyChecklists = data;
+        _loading = false;
+        _error = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error;
+      });
+    }
+  }
+
   // ADD ITEM
   Future<void> _addItem() async {
+    final checklist = _selectedChecklist;
+    if (checklist == null) return;
+
     final result = await showDialog<Map<String, String>>(
       context: context,
       builder: (_) => const _ListItemDialog(),
@@ -110,83 +128,57 @@ class _ListsScreenState extends State<ListsScreen> {
 
     if (result == null || !mounted) return;
 
-    setState(() {
-      _currentList[result['category']]!.add(result['name']!);
+    try {
+      await ChecklistService.instance.addItem(
+        checklistId: checklist.id,
+        category: result['category']!,
+        name: result['name']!,
+      );
       _expandedCategories.add(result['category']!);
-    });
+      await _loadLists();
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${result['name']} added to $_selectedWeekday'),
-      ),
-    );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${result['name']} added to $_selectedWeekday')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Could not add item: $error')));
+    }
   }
 
   // EDIT ITEM
-  Future<void> _editItem(String category, int index) async {
-    final oldName = _currentList[category]![index];
-    final controller = TextEditingController(text: oldName);
-
+  Future<void> _editItem(ChecklistItem item) async {
     final newName = await showDialog<String>(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Edit item'),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            textCapitalization: TextCapitalization.sentences,
-            decoration: const InputDecoration(
-              labelText: 'Item name',
-            ),
-            onSubmitted: (value) {
-              final trimmed = value.trim();
-              if (trimmed.isNotEmpty) {
-                Navigator.pop(dialogContext, trimmed);
-              }
-            },
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final trimmed = controller.text.trim();
-                if (trimmed.isNotEmpty) {
-                  Navigator.pop(dialogContext, trimmed);
-                }
-              },
-              child: const Text('Save'),
-            ),
-          ],
-        );
-      },
+      builder: (_) => _EditItemDialog(initialName: item.name),
     );
-
-    controller.dispose();
 
     if (newName == null || !mounted) return;
 
-    setState(() {
-      _currentList[category]![index] = newName;
-    });
+    try {
+      await ChecklistService.instance.updateItem(item.id, name: newName);
+      await _loadLists();
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Item updated')),
-    );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Item updated')));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Could not update item: $error')));
+    }
   }
 
   // DELETE ITEM
-  Future<void> _deleteItem(String category, int index) async {
-    final item = _currentList[category]![index];
-
+  Future<void> _deleteItem(ChecklistItem item, int index) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Delete item?'),
-        content: Text('Remove "$item" from $_selectedWeekday?'),
+        content: Text('Remove "${item.name}" from $_selectedWeekday?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
@@ -194,9 +186,7 @@ class _ListsScreenState extends State<ListsScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.redAccent,
-            ),
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
             child: const Text('Delete'),
           ),
         ],
@@ -205,46 +195,110 @@ class _ListsScreenState extends State<ListsScreen> {
 
     if (confirmed != true || !mounted) return;
 
-    setState(() {
-      _currentList[category]!.removeAt(index);
-    });
+    final checklistId = item.checklistId;
+    final category = item.category;
+    final name = item.name;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('$item deleted'),
-        action: SnackBarAction(
-          label: 'Undo',
-          onPressed: () {
-            setState(() {
-              final list = _currentList[category]!;
-              list.insert(
-                index.clamp(0, list.length),
-                item,
-              );
-            });
-          },
-        ),
-      ),
-    );
+    try {
+      await ChecklistService.instance.deleteItem(item.id);
+      await _loadLists();
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('$name deleted'),
+            persist: false,
+            duration: const Duration(seconds: 4),
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed: () async {
+                await ChecklistService.instance.addItem(
+                  checklistId: checklistId,
+                  category: category,
+                  name: name,
+                  position: index,
+                );
+                await _loadLists();
+              },
+            ),
+          ),
+        );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Could not delete item: $error')));
+    }
   }
 
   // DRAG-AND-DROP REORDERING
-  void _reorderItems(
+  Future<void> _reorderItems(
     String category,
     int oldIndex,
     int newIndex,
-  ) {
-    setState(() {
-      final items = _currentList[category]!;
+  ) async {
+    final data = _selectedChecklistData;
+    if (data == null) return;
 
-      final item = items.removeAt(oldIndex);
-      items.insert(newIndex, item);
+    final categoryItems = List<ChecklistItem>.from(
+      _groupedCurrentItems[category] ?? const [],
+    );
+    if (oldIndex < 0 || oldIndex >= categoryItems.length) return;
+
+    var targetIndex = newIndex;
+    targetIndex = targetIndex.clamp(0, categoryItems.length - 1);
+
+    final moved = categoryItems.removeAt(oldIndex);
+    categoryItems.insert(targetIndex, moved);
+
+    setState(() {
+      final otherItems = data.items
+          .where((item) => item.category != category)
+          .toList();
+      final mergedItems = <ChecklistItem>[...otherItems, ...categoryItems];
+
+      _weeklyChecklists = _weeklyChecklists.map((entry) {
+        if (entry.checklist.id != data.checklist.id) return entry;
+        return ChecklistWithItems(
+          checklist: entry.checklist,
+          items: mergedItems,
+        );
+      }).toList();
     });
+
+    try {
+      await ChecklistService.instance.reorderItems(
+        checklistId: data.checklist.id,
+        category: category,
+        orderedItemIds: categoryItems.map((item) => item.id).toList(),
+      );
+    } catch (error) {
+      await _loadLists();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not reorder items: $error')),
+      );
+    }
   }
 
   // TEMPLATE SELECTION SHEET
   Future<void> _showTemplates() async {
-    final selectedTemplate = await showModalBottomSheet<String>(
+    final checklist = _selectedChecklist;
+    if (checklist == null) return;
+
+    final templates = await TemplateService.instance.getTemplates();
+    if (!mounted) return;
+
+    if (templates.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Create a template first.')));
+      return;
+    }
+
+    final selectedTemplateId = await showModalBottomSheet<int>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
@@ -272,7 +326,7 @@ class _ListsScreenState extends State<ListsScreen> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                ..._templates.keys.map((templateName) {
+                ...templates.map((template) {
                   return Card(
                     elevation: 0,
                     child: ListTile(
@@ -281,17 +335,13 @@ class _ListsScreenState extends State<ListsScreen> {
                         color: _accent(theme),
                       ),
                       title: Text(
-                        templateName,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w600,
-                        ),
+                        template.name,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
-                      subtitle: Text(
-                        '${_templateItemCount(templateName)} items',
-                      ),
+                      subtitle: Text('${template.itemCount} items'),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () {
-                        Navigator.pop(sheetContext, templateName);
+                        Navigator.pop(sheetContext, template.id);
                       },
                     ),
                   );
@@ -303,21 +353,20 @@ class _ListsScreenState extends State<ListsScreen> {
       },
     );
 
-    if (selectedTemplate == null || !mounted) return;
+    if (selectedTemplateId == null || !mounted) return;
 
-    await _confirmTemplateAction(selectedTemplate);
-  }
-
-  int _templateItemCount(String templateName) {
-    return TemplateService.itemCount(templateName);
+    final template = templates.firstWhere(
+      (entry) => entry.id == selectedTemplateId,
+    );
+    await _confirmTemplateAction(template);
   }
 
   // MERGE / REPLACE / CANCEL
-  Future<void> _confirmTemplateAction(String templateName) async {
+  Future<void> _confirmTemplateAction(Template template) async {
     final action = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text(templateName),
+        title: Text(template.name),
         content: Text(
           'How would you like to apply this template to $_selectedWeekday?',
         ),
@@ -340,53 +389,69 @@ class _ListsScreenState extends State<ListsScreen> {
 
     if (action == null || action == 'cancel' || !mounted) return;
 
-    _applyTemplate(templateName, action);
+    await _applyTemplate(template, action);
   }
 
-  void _applyTemplate(String templateName, String action) {
-    final template = TemplateService.getTemplate(templateName);
+  Future<void> _applyTemplate(Template template, String action) async {
+    final checklist = _selectedChecklist;
+    if (checklist == null) return;
 
-    if (template == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('This template could not be found.'),
-        ),
+    try {
+      final applied = await TemplateService.instance.applyTemplate(
+        checklistId: checklist.id,
+        templateId: template.id,
+        replace: action == 'replace',
       );
-      return;
-    }
 
-    setState(() {
-      if (action == 'replace') {
-        for (final category in _categories) {
-          _currentList[category] = List<String>.from(
-            template[category] ?? [],
-          );
-        }
-      } else {
-        for (final category in _categories) {
-          final existingItems = _currentList[category]!;
-          final templateItems = template[category] ?? [];
-
-          for (final item in templateItems) {
-            if (!existingItems.contains(item)) {
-              existingItems.add(item);
-            }
-          }
-        }
+      if (!applied) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('This template could not be found.')),
+        );
+        return;
       }
 
-      _expandedCategories.addAll(_categories);
-    });
+      setState(() {
+        _expandedCategories.addAll(_categories);
+      });
+      await _loadLists();
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          action == 'merge'
-              ? '$templateName merged into $_selectedWeekday'
-              : '$templateName replaced $_selectedWeekday list',
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            action == 'merge'
+                ? '${template.name} merged into $_selectedWeekday'
+                : '${template.name} replaced $_selectedWeekday list',
+          ),
         ),
-      ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not apply template: $error')),
+      );
+    }
+  }
+
+  Future<void> _openTemplates() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (context) => const TemplatesScreen()),
     );
+    if (mounted) {
+      await _loadLists();
+    }
+  }
+
+  Future<void> _openStatistics() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (context) => const StatisticsScreen()),
+    );
+    if (mounted) {
+      await _loadLists();
+    }
   }
 
   void _openToday() {
@@ -397,9 +462,7 @@ class _ListsScreenState extends State<ListsScreen> {
 
   void _showComingSoon() {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('This section is coming soon'),
-      ),
+      const SnackBar(content: Text('This section is coming soon')),
     );
   }
 
@@ -413,10 +476,7 @@ class _ListsScreenState extends State<ListsScreen> {
       appBar: AppBar(
         title: const Text(
           'DalaNa',
-          style: TextStyle(
-            fontFamily: 'GochiHand',
-            fontSize: 27,
-          ),
+          style: TextStyle(fontFamily: 'GochiHand', fontSize: 27),
         ),
         actions: [
           IconButton(
@@ -442,10 +502,7 @@ class _ListsScreenState extends State<ListsScreen> {
             const SizedBox(height: 4),
             Text(
               'Create and manage your bring-lists by weekday.',
-              style: TextStyle(
-                fontSize: 14,
-                color: secondary,
-              ),
+              style: TextStyle(fontSize: 14, color: secondary),
             ),
             const SizedBox(height: 22),
 
@@ -455,8 +512,7 @@ class _ListsScreenState extends State<ListsScreen> {
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: _weekdays.length,
-                separatorBuilder: (_, _) =>
-                    const SizedBox(width: 8),
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
                 itemBuilder: (context, index) {
                   final selected = index == _selectedDay;
 
@@ -473,9 +529,7 @@ class _ListsScreenState extends State<ListsScreen> {
                       color: selected
                           ? theme.colorScheme.onPrimary
                           : theme.colorScheme.onSurface,
-                      fontWeight: selected
-                          ? FontWeight.w700
-                          : FontWeight.w500,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                     ),
                     selectedColor: _accent(theme),
                     backgroundColor: theme.colorScheme.surface,
@@ -485,9 +539,7 @@ class _ListsScreenState extends State<ListsScreen> {
                           : theme.colorScheme.outline,
                     ),
                     shape: const StadiumBorder(),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 13,
-                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 13),
                   );
                 },
               ),
@@ -533,14 +585,10 @@ class _ListsScreenState extends State<ListsScreen> {
                     const SizedBox(width: 8),
                     OutlinedButton.icon(
                       onPressed: _showTemplates,
-                      icon: const Icon(
-                        Icons.layers_outlined,
-                        size: 18,
-                      ),
+                      icon: const Icon(Icons.layers_outlined, size: 18),
                       label: const Text('Apply'),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor:
-                            theme.colorScheme.onPrimaryContainer,
+                        foregroundColor: theme.colorScheme.onPrimaryContainer,
                         side: BorderSide(
                           color: theme.colorScheme.onPrimaryContainer
                               .withValues(alpha: 0.55),
@@ -554,29 +602,33 @@ class _ListsScreenState extends State<ListsScreen> {
 
             const SizedBox(height: 20),
 
-            for (final category in _categories)
-              _buildCategoryCard(
-                theme: theme,
-                category: category,
-                items: _currentList[category]!,
+            if (_loading)
+              _buildLoadingCard()
+            else if (_error != null)
+              _buildErrorCard()
+            else ...[
+              for (final category in _categories)
+                _buildCategoryCard(
+                  theme: theme,
+                  category: category,
+                  items: _groupedCurrentItems[category]!,
+                ),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                onPressed: _addItem,
+                icon: const Icon(Icons.add),
+                label: const Text(
+                  'Add Item',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(54),
+                  backgroundColor: theme.colorScheme.primaryContainer,
+                  foregroundColor: theme.colorScheme.onPrimaryContainer,
+                  shape: const StadiumBorder(),
+                ),
               ),
-
-            const SizedBox(height: 8),
-
-            FilledButton.icon(
-              onPressed: _addItem,
-              icon: const Icon(Icons.add),
-              label: const Text(
-                'Add Item',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-              style: FilledButton.styleFrom(
-                minimumSize: const Size.fromHeight(54),
-                backgroundColor: theme.colorScheme.primaryContainer,
-                foregroundColor: theme.colorScheme.onPrimaryContainer,
-                shape: const StadiumBorder(),
-              ),
-            ),
+            ],
           ],
         ),
       ),
@@ -586,14 +638,9 @@ class _ListsScreenState extends State<ListsScreen> {
           if (index == 0) {
             _openToday();
           } else if (index == 2) {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => const TemplatesScreen(),
-              ),
-            );
+            _openTemplates();
           } else if (index == 3) {
-            _showComingSoon();
+            _openStatistics();
           }
         },
         destinations: const [
@@ -620,10 +667,64 @@ class _ListsScreenState extends State<ListsScreen> {
     );
   }
 
+  Widget _buildLoadingCard() {
+    return const Card(
+      margin: EdgeInsets.only(bottom: 14),
+      child: Padding(
+        padding: EdgeInsets.all(30),
+        child: Center(
+          child: SizedBox(
+            width: 30,
+            height: 30,
+            child: CircularProgressIndicator(strokeWidth: 3),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildErrorCard() {
+    final theme = Theme.of(context);
+    final secondary = _secondaryText(theme);
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 14),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          children: [
+            Icon(Icons.error_outline, size: 40, color: theme.colorScheme.error),
+            const SizedBox(height: 12),
+            Text(
+              'Could not load your lists.',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: theme.colorScheme.onSurface,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Check your local database and try again.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 14, color: secondary),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _loadLists,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildCategoryCard({
     required ThemeData theme,
     required String category,
-    required List<String> items,
+    required List<ChecklistItem> items,
   }) {
     final expanded = _expandedCategories.contains(category);
     final accent = _accent(theme);
@@ -649,11 +750,7 @@ class _ListsScreenState extends State<ListsScreen> {
               padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
               child: Row(
                 children: [
-                  Icon(
-                    _categoryIcon(category),
-                    color: accent,
-                    size: 26,
-                  ),
+                  Icon(_categoryIcon(category), color: accent, size: 26),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
@@ -704,38 +801,31 @@ class _ListsScreenState extends State<ListsScreen> {
                   final item = items[index];
 
                   return Column(
-                    key: ValueKey('$category-$index-$item'),
+                    key: ValueKey('$category-${item.id}'),
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       ListTile(
                         dense: true,
                         leading: ReorderableDragStartListener(
                           index: index,
-                          child: Icon(
-                            Icons.drag_indicator,
-                            color: secondary,
-                          ),
+                          child: Icon(Icons.drag_indicator, color: secondary),
                         ),
                         title: Text(
-                          item,
-                          style: TextStyle(
-                            color: theme.colorScheme.onSurface,
-                          ),
+                          item.name,
+                          style: TextStyle(color: theme.colorScheme.onSurface),
                         ),
-                        onTap: () => _editItem(category, index),
+                        onTap: () => _editItem(item),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             IconButton(
-                              tooltip: 'Edit $item',
-                              onPressed: () =>
-                                  _editItem(category, index),
+                              tooltip: 'Edit ${item.name}',
+                              onPressed: () => _editItem(item),
                               icon: const Icon(Icons.edit_outlined),
                             ),
                             IconButton(
-                              tooltip: 'Delete $item',
-                              onPressed: () =>
-                                  _deleteItem(category, index),
+                              tooltip: 'Delete ${item.name}',
+                              onPressed: () => _deleteItem(item, index),
                               icon: const Icon(
                                 Icons.delete_outline,
                                 color: Colors.redAccent,
@@ -748,8 +838,9 @@ class _ListsScreenState extends State<ListsScreen> {
                         Divider(
                           height: 1,
                           indent: 48,
-                          color: theme.colorScheme.outline
-                              .withValues(alpha: 0.15),
+                          color: theme.colorScheme.outline.withValues(
+                            alpha: 0.15,
+                          ),
                         ),
                     ],
                   );
@@ -771,8 +862,7 @@ class _ListItemDialog extends StatefulWidget {
 }
 
 class _ListItemDialogState extends State<_ListItemDialog> {
-  final TextEditingController _nameController =
-      TextEditingController();
+  final TextEditingController _nameController = TextEditingController();
 
   String _category = 'Books';
   String? _error;
@@ -793,13 +883,7 @@ class _ListItemDialogState extends State<_ListItemDialog> {
       return;
     }
 
-    Navigator.pop(
-      context,
-      {
-        'name': name,
-        'category': _category,
-      },
-    );
+    Navigator.pop(context, {'name': name, 'category': _category});
   }
 
   @override
@@ -830,22 +914,11 @@ class _ListItemDialogState extends State<_ListItemDialog> {
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
             initialValue: _category,
-            decoration: const InputDecoration(
-              labelText: 'Category',
-            ),
+            decoration: const InputDecoration(labelText: 'Category'),
             items: const [
-              DropdownMenuItem(
-                value: 'Books',
-                child: Text('Books'),
-              ),
-              DropdownMenuItem(
-                value: 'Papers',
-                child: Text('Papers'),
-              ),
-              DropdownMenuItem(
-                value: 'Equipment',
-                child: Text('Equipment'),
-              ),
+              DropdownMenuItem(value: 'Books', child: Text('Books')),
+              DropdownMenuItem(value: 'Papers', child: Text('Papers')),
+              DropdownMenuItem(value: 'Equipment', child: Text('Equipment')),
             ],
             onChanged: (value) {
               if (value != null) {
@@ -862,10 +935,59 @@ class _ListItemDialogState extends State<_ListItemDialog> {
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        FilledButton(
-          onPressed: _submit,
-          child: const Text('Add'),
+        FilledButton(onPressed: _submit, child: const Text('Add')),
+      ],
+    );
+  }
+}
+
+class _EditItemDialog extends StatefulWidget {
+  const _EditItemDialog({required this.initialName});
+
+  final String initialName;
+
+  @override
+  State<_EditItemDialog> createState() => _EditItemDialogState();
+}
+
+class _EditItemDialogState extends State<_EditItemDialog> {
+  late final TextEditingController _nameController;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final trimmed = _nameController.text.trim();
+    if (trimmed.isEmpty) return;
+    Navigator.pop(context, trimmed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Edit item'),
+      content: TextField(
+        controller: _nameController,
+        autofocus: true,
+        textCapitalization: TextCapitalization.sentences,
+        decoration: const InputDecoration(labelText: 'Item name'),
+        onSubmitted: (_) => _submit(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
         ),
+        FilledButton(onPressed: _submit, child: const Text('Save')),
       ],
     );
   }

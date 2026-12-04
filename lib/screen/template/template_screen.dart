@@ -1,10 +1,12 @@
-
 import 'package:flutter/material.dart';
 
-import '../../theme/app_colors.dart';
-import 'create_template.dart';
+import '../../models/app_categories.dart';
+import '../../models/template.dart';
 import '../../services/template_service.dart';
-
+import '../../theme/app_colors.dart';
+import '../lists_screen.dart';
+import '../statistics_screen.dart';
+import 'create_template.dart';
 
 class TemplatesScreen extends StatefulWidget {
   const TemplatesScreen({super.key});
@@ -14,11 +16,11 @@ class TemplatesScreen extends StatefulWidget {
 }
 
 class _TemplatesScreenState extends State<TemplatesScreen> {
-  static const List<String> _categories =
-      TemplateService.categories;
+  static const List<String> _categories = AppCategories.values;
 
-  Map<String, Map<String, List<String>>> get _templates =>
-      TemplateService.templates;
+  bool _loading = true;
+  Object? _error;
+  List<Template> _templates = const [];
 
   Color _accent(ThemeData theme) {
     return theme.brightness == Brightness.light
@@ -32,10 +34,6 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
         : AppColors.darkSecondaryText;
   }
 
-  int _itemCount(String templateName) {
-    return TemplateService.itemCount(templateName);
-  }
-
   IconData _categoryIcon(String category) {
     switch (category) {
       case 'Books':
@@ -47,17 +45,65 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     }
   }
 
+  @override
+  void initState() {
+    super.initState();
+    _loadTemplates();
+  }
+
+  Future<void> _loadTemplates() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+
+    try {
+      final templates = await TemplateService.instance.getTemplates();
+      if (!mounted) return;
+      setState(() {
+        _templates = templates;
+        _loading = false;
+        _error = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error;
+      });
+    }
+  }
+
   // CREATE TEMPLATE
   Future<void> _createTemplate() async {
     final result = await Navigator.push<Map<String, dynamic>>(
       context,
+      MaterialPageRoute(builder: (context) => const CreateTemplateScreen()),
+    );
+
+    if (!mounted || result == null) return;
+    await _saveTemplateResult(result);
+  }
+
+  // EDIT TEMPLATE
+  Future<void> _editTemplate(Template template) async {
+    final result = await Navigator.push<Map<String, dynamic>>(
+      context,
       MaterialPageRoute(
-        builder: (context) => const CreateTemplateScreen(),
+        builder: (context) => CreateTemplateScreen(initialTemplate: template),
       ),
     );
 
     if (!mounted || result == null) return;
+    await _saveTemplateResult(result, templateId: template.id);
+  }
 
+  Future<void> _saveTemplateResult(
+    Map<String, dynamic> result, {
+    int? templateId,
+  }) async {
     final templateName = result['name'] as String;
     final rawItems = result['items'] as Map<String, dynamic>;
 
@@ -66,40 +112,58 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
         category: List<String>.from(rawItems[category] as List),
     };
 
-    final saved = TemplateService.addTemplate(
-      templateName,
-      templateItems,
-    );
+    try {
+      final saved = templateId == null
+          ? await TemplateService.instance.addTemplate(
+              templateName,
+              templateItems,
+            )
+          : await TemplateService.instance.updateTemplate(
+              templateId,
+              templateName,
+              templateItems,
+            );
 
-    if (!saved) {
+      if (!saved) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('A template with this name already exists.'),
+          ),
+        );
+        return;
+      }
+
+      await _loadTemplates();
+      if (!mounted) return;
+
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('A template with this name already exists.'),
+        SnackBar(
+          content: Text(
+            templateId == null
+                ? '$templateName was saved successfully!'
+                : '$templateName was updated successfully!',
+          ),
         ),
       );
-      return;
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not save template: $error')),
+      );
     }
-
-    setState(() {});
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('$templateName was saved successfully!'),
-      ),
-    );
   }
 
   // REVIEW TEMPLATE
-  Future<void> _reviewTemplate(String templateName) async {
-    final template = _templates[templateName]!;
-
-    await showModalBottomSheet<void>(
+  Future<void> _reviewTemplate(Template template) async {
+    final action = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (sheetContext) {
         final theme = Theme.of(sheetContext);
         final secondary = _secondaryText(theme);
+        final grouped = template.itemsByCategory;
 
         return SafeArea(
           child: Padding(
@@ -110,27 +174,21 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    templateName,
+                    template.name,
                     style: theme.textTheme.headlineSmall?.copyWith(
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    '${_itemCount(templateName)} items in this template',
-                    style: TextStyle(
-                      color: secondary,
-                    ),
+                    '${template.itemCount} items in this template',
+                    style: TextStyle(color: secondary),
                   ),
                   const SizedBox(height: 20),
-
                   for (final category in _categories) ...[
                     Row(
                       children: [
-                        Icon(
-                          _categoryIcon(category),
-                          color: _accent(theme),
-                        ),
+                        Icon(_categoryIcon(category), color: _accent(theme)),
                         const SizedBox(width: 10),
                         Text(
                           category,
@@ -140,7 +198,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
                         ),
                         const Spacer(),
                         Text(
-                          '${template[category]!.length}',
+                          '${grouped[category]?.length ?? 0}',
                           style: TextStyle(
                             color: secondary,
                             fontWeight: FontWeight.w600,
@@ -149,59 +207,55 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
                       ],
                     ),
                     const SizedBox(height: 6),
-
-                    if (template[category]!.isEmpty)
+                    if ((grouped[category] ?? const []).isEmpty)
                       Padding(
-                        padding: const EdgeInsets.only(
-                          left: 34,
-                          bottom: 12,
-                        ),
+                        padding: const EdgeInsets.only(left: 34, bottom: 12),
                         child: Text(
                           'No items',
                           style: TextStyle(color: secondary),
                         ),
                       )
                     else
-                      ...template[category]!.map(
+                      ...(grouped[category] ?? const []).map(
                         (item) => Padding(
-                          padding: const EdgeInsets.only(
-                            left: 34,
-                            bottom: 9,
-                          ),
+                          padding: const EdgeInsets.only(left: 34, bottom: 9),
                           child: Row(
                             children: [
-                              Icon(
-                                Icons.circle,
-                                size: 7,
-                                color: secondary,
-                              ),
+                              Icon(Icons.circle, size: 7, color: secondary),
                               const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(item),
-                              ),
+                              Expanded(child: Text(item.name)),
                             ],
                           ),
                         ),
                       ),
-
                     const SizedBox(height: 14),
                   ],
-
                   const SizedBox(height: 8),
-
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: () {
-                        Navigator.pop(sheetContext);
-                        _showComingSoon(
-                          'Template editing will be available '
-                          'in the Create Template screen.',
-                        );
-                      },
-                      icon: const Icon(Icons.edit_outlined),
-                      label: const Text('Edit Template'),
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(sheetContext, 'delete');
+                          },
+                          icon: const Icon(Icons.delete_outline),
+                          label: const Text('Delete'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.redAccent,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () {
+                            Navigator.pop(sheetContext, 'edit');
+                          },
+                          icon: const Icon(Icons.edit_outlined),
+                          label: const Text('Edit Template'),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -210,14 +264,60 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
         );
       },
     );
+
+    if (!mounted || action == null) return;
+
+    if (action == 'edit') {
+      await _editTemplate(template);
+    } else if (action == 'delete') {
+      await _deleteTemplate(template);
+    }
+  }
+
+  Future<void> _deleteTemplate(Template template) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete template?'),
+        content: Text(
+          'Remove "${template.name}" from your templates? '
+          'Lists that already used it will not be changed.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await TemplateService.instance.deleteTemplate(template.id);
+      await _loadTemplates();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('${template.name} deleted')));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete template: $error')),
+      );
+    }
   }
 
   void _showComingSoon(String message) {
     if (!mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _openPreviousScreen() {
@@ -237,10 +337,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
       appBar: AppBar(
         title: const Text(
           'DalaNa',
-          style: TextStyle(
-            fontFamily: 'GochiHand',
-            fontSize: 27,
-          ),
+          style: TextStyle(fontFamily: 'GochiHand', fontSize: 27),
         ),
         actions: [
           IconButton(
@@ -272,10 +369,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
 
             Text(
               'Your reusable checklists for every school day.',
-              style: TextStyle(
-                fontSize: 14,
-                color: secondary,
-              ),
+              style: TextStyle(fontSize: 14, color: secondary),
             ),
 
             const SizedBox(height: 22),
@@ -286,9 +380,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
               icon: const Icon(Icons.add),
               label: const Text(
                 'Create Template',
-                style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                ),
+                style: TextStyle(fontWeight: FontWeight.w700),
               ),
               style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(52),
@@ -313,10 +405,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
                 ),
                 Text(
                   '${_templates.length} templates',
-                  style: TextStyle(
-                    color: secondary,
-                    fontSize: 12,
-                  ),
+                  style: TextStyle(color: secondary, fontSize: 12),
                 ),
               ],
             ),
@@ -324,11 +413,55 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
             const SizedBox(height: 14),
 
             // TEMPLATE CARDS
-            for (final templateName in _templates.keys)
-              _buildTemplateCard(
-                theme: theme,
-                templateName: templateName,
-              ),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 30),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_error != null)
+              Card(
+                elevation: 0,
+                child: Padding(
+                  padding: const EdgeInsets.all(22),
+                  child: Column(
+                    children: [
+                      Icon(
+                        Icons.error_outline,
+                        size: 38,
+                        color: theme.colorScheme.error,
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        'Could not load your templates.',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: _loadTemplates,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Retry'),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else if (_templates.isEmpty)
+              Card(
+                elevation: 0,
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(
+                    'No templates yet. Tap Create Template to add one.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: secondary),
+                  ),
+                ),
+              )
+            else
+              for (final template in _templates)
+                _buildTemplateCard(theme: theme, template: template),
 
             const SizedBox(height: 12),
 
@@ -383,10 +516,18 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: 2,
         onDestinationSelected: (index) {
-          if (index == 0 || index == 1) {
+          if (index == 0) {
             _openPreviousScreen();
+          } else if (index == 1) {
+            Navigator.pushReplacement(
+              context,
+              MaterialPageRoute(builder: (_) => const ListsScreen()),
+            );
           } else if (index == 3) {
-            _showComingSoon('Statistics screen is coming soon!');
+            Navigator.pushReplacement(
+              context,
+              MaterialPageRoute(builder: (_) => const StatisticsScreen()),
+            );
           }
         },
         destinations: const [
@@ -418,15 +559,12 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
   // TEMPLATE CARD
   Widget _buildTemplateCard({
     required ThemeData theme,
-    required String templateName,
+    required Template template,
   }) {
-    final template = _templates[templateName]!;
     final accent = _accent(theme);
     final secondary = _secondaryText(theme);
 
-    final previewItems = template.values
-        .expand((items) => items)
-        .toList();
+    final previewItems = template.items.map((item) => item.name).toList();
 
     final previewText = previewItems.take(3).join(', ');
     final remainingCount = previewItems.length - 3;
@@ -436,7 +574,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
       elevation: 0,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => _reviewTemplate(templateName),
+        onTap: () => _reviewTemplate(template),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -466,28 +604,21 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          templateName,
+                          template.name,
                           style: theme.textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.bold,
                           ),
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          '${_itemCount(templateName)} items',
-                          style: TextStyle(
-                            color: secondary,
-                            fontSize: 13,
-                          ),
+                          '${template.itemCount} items',
+                          style: TextStyle(color: secondary, fontSize: 13),
                         ),
                       ],
                     ),
                   ),
 
-                  Icon(
-                    Icons.chevron_right,
-                    color: secondary,
-                    size: 27,
-                  ),
+                  Icon(Icons.chevron_right, color: secondary, size: 27),
                 ],
               ),
 
@@ -495,8 +626,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
 
               Divider(
                 height: 1,
-                color: theme.colorScheme.outline
-                    .withValues(alpha: 0.25),
+                color: theme.colorScheme.outline.withValues(alpha: 0.25),
               ),
 
               const SizedBox(height: 12),
@@ -541,11 +671,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
 
               Row(
                 children: [
-                  Icon(
-                    Icons.visibility_outlined,
-                    size: 16,
-                    color: accent,
-                  ),
+                  Icon(Icons.visibility_outlined, size: 16, color: accent),
                   const SizedBox(width: 6),
                   Text(
                     'Tap to view template',
