@@ -32,8 +32,14 @@ void main() {
     expect(find.text('Sign in to back up your lists'), findsOneWidget);
     expect(find.text('PREFERENCES'), findsOneWidget);
     expect(find.text('Reminder Settings'), findsOneWidget);
-    expect(find.text('Notifications & Widget'), findsOneWidget);
-    expect(find.text('Coming soon'), findsOneWidget);
+    expect(find.text('Home-Screen Widget'), findsOneWidget);
+    expect(
+      find.text(
+        "Add the DalaNa widget to your Android home screen to see tomorrow's checklist and remaining items.",
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Coming soon'), findsNothing);
   });
 
   testWidgets('Sign In reports that cloud backup is coming soon', (
@@ -48,16 +54,22 @@ void main() {
     expect(find.text('Cloud backup coming soon'), findsOneWidget);
   });
 
-  testWidgets('Notifications & Widget reports that it is coming soon', (
+  testWidgets('Home-Screen Widget shows setup guidance', (
     WidgetTester tester,
   ) async {
     await pumpSettings(tester);
 
-    await tester.tap(find.text('Notifications & Widget'));
+    await tester.tap(find.text('Home-Screen Widget'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('Notifications & Widget coming soon'), findsOneWidget);
+    expect(
+      find.text(
+        "Add the DalaNa widget from your Android home screen's widget picker.",
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Coming soon'), findsNothing);
   });
 
   testWidgets('Reminder Settings opens the detailed reminder screen', (

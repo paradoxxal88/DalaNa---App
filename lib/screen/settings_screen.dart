@@ -101,18 +101,14 @@ class SettingsScreen extends StatelessWidget {
                     color: theme.dividerColor.withValues(alpha: 0.7),
                   ),
                   ListTile(
-                    leading: Icon(Icons.notifications_none, color: _accent),
-                    title: const Text('Notifications & Widget'),
+                    leading: Icon(Icons.widgets_outlined, color: _accent),
+                    title: const Text('Home-Screen Widget'),
                     subtitle: const Text(
-                      'Notification controls and the home-screen widget.',
-                    ),
-                    trailing: Text(
-                      'Coming soon',
-                      style: TextStyle(color: _secondaryText, fontSize: 12),
+                      "Add the DalaNa widget to your Android home screen to see tomorrow's checklist and remaining items.",
                     ),
                     onTap: () => _showComingSoon(
                       context,
-                      'Notifications & Widget coming soon',
+                      "Add the DalaNa widget from your Android home screen's widget picker.",
                     ),
                   ),
                 ],
