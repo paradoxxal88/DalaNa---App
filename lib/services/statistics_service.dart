@@ -1,8 +1,8 @@
 import 'package:sqflite/sqflite.dart';
 
-import '../models/app_categories.dart';
 import '../models/model_utils.dart';
 import '../models/statistics_summary.dart';
+import 'category_service.dart';
 import 'checklist_service.dart';
 import 'database_service.dart';
 
@@ -92,21 +92,33 @@ class StatisticsService {
 
     final categorySchedule = <String, int>{};
     final categoryCompleted = <String, int>{};
+    final categoryDisplay = <String, String>{};
     for (final item in todayChecklist.items) {
       final category = item.item.category;
-      categorySchedule[category] = (categorySchedule[category] ?? 0) + 1;
+      final key = CategoryService.normalizeKey(category);
+      categoryDisplay[key] = category;
+      categorySchedule[key] = (categorySchedule[key] ?? 0) + 1;
       if (item.isCompleted) {
-        categoryCompleted[category] = (categoryCompleted[category] ?? 0) + 1;
+        categoryCompleted[key] = (categoryCompleted[key] ?? 0) + 1;
       }
     }
 
-    final todayCategories = AppCategories.values
-        .where((category) => (categorySchedule[category] ?? 0) > 0)
+    final categories = await CategoryService.instance.getCategories();
+    final orderedKeys = <String>[
+      for (final c in categories)
+        if ((categorySchedule[CategoryService.normalizeKey(c.name)] ?? 0) > 0)
+          CategoryService.normalizeKey(c.name),
+      for (final key in categorySchedule.keys)
+        if (!categories.any((c) => CategoryService.normalizeKey(c.name) == key))
+          key,
+    ];
+
+    final todayCategories = orderedKeys
         .map(
-          (category) => CategoryStatistics(
-            category: category,
-            scheduled: categorySchedule[category] ?? 0,
-            completed: categoryCompleted[category] ?? 0,
+          (key) => CategoryStatistics(
+            category: categoryDisplay[key] ?? key,
+            scheduled: categorySchedule[key] ?? 0,
+            completed: categoryCompleted[key] ?? 0,
           ),
         )
         .toList();

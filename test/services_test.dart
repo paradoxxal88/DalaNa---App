@@ -1,10 +1,15 @@
+import 'dart:io';
+
 import 'package:dalana_app/models/app_categories.dart';
+import 'package:dalana_app/services/category_service.dart';
 import 'package:dalana_app/services/checklist_service.dart';
 import 'package:dalana_app/services/database_service.dart';
 import 'package:dalana_app/services/demo_data_service.dart';
 import 'package:dalana_app/services/statistics_service.dart';
 import 'package:dalana_app/services/template_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'test_database.dart';
 
@@ -123,7 +128,10 @@ void main() {
       'Third book',
       'First book updated',
     ]);
-    expect(AppCategories.values, containsAll(['Books', 'Papers', 'Equipment']));
+    expect(
+      AppCategories.defaultNames,
+      containsAll(['Books', 'Papers', 'Equipment']),
+    );
   });
 
   test('keeps completion isolated by date and Sunday empty', () async {
@@ -450,5 +458,269 @@ void main() {
       ),
       isTrue,
     );
+  });
+
+  test('migrates v2 to v3 preserving existing data and canonicalizing categories', () async {
+    await DatabaseService.instance.resetForTesting();
+
+    final dir = await Directory.systemTemp.createTemp('dalana_migration_test_');
+    final dbPath = p.join(dir.path, 'migration.db');
+    final factory = databaseFactoryFfi;
+
+    final v2db = await factory.openDatabase(
+      dbPath,
+      options: OpenDatabaseOptions(
+        version: 2,
+        onConfigure: (db) async => db.execute('PRAGMA foreign_keys = ON'),
+        onCreate: (db, version) async {
+          await db.execute('''
+            CREATE TABLE templates (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              name TEXT NOT NULL,
+              user_id TEXT NOT NULL DEFAULT 'local',
+              cloud_id TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE (user_id, name)
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE template_items (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              template_id INTEGER NOT NULL,
+              category TEXT NOT NULL,
+              name TEXT NOT NULL,
+              position INTEGER NOT NULL DEFAULT 0,
+              user_id TEXT NOT NULL DEFAULT 'local',
+              cloud_id TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              FOREIGN KEY (template_id) REFERENCES templates (id) ON DELETE CASCADE
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE checklists (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              name TEXT NOT NULL,
+              weekday INTEGER NOT NULL,
+              user_id TEXT NOT NULL DEFAULT 'local',
+              cloud_id TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE (user_id, weekday),
+              CHECK (weekday BETWEEN 1 AND 6)
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE checklist_items (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              checklist_id INTEGER NOT NULL,
+              category TEXT NOT NULL,
+              name TEXT NOT NULL,
+              position INTEGER NOT NULL DEFAULT 0,
+              user_id TEXT NOT NULL DEFAULT 'local',
+              cloud_id TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              FOREIGN KEY (checklist_id) REFERENCES checklists (id) ON DELETE CASCADE
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE daily_checklist_entries (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              checklist_date TEXT NOT NULL,
+              source_item_id INTEGER,
+              category TEXT NOT NULL,
+              name TEXT NOT NULL,
+              position INTEGER NOT NULL DEFAULT 0,
+              is_completed INTEGER NOT NULL DEFAULT 0,
+              completed_at TEXT,
+              user_id TEXT NOT NULL DEFAULT 'local',
+              cloud_id TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              is_demo INTEGER NOT NULL DEFAULT 0,
+              FOREIGN KEY (source_item_id) REFERENCES checklist_items (id) ON DELETE SET NULL
+            )
+          ''');
+        },
+      ),
+    );
+
+    const now = '2026-12-01T00:00:00.000Z';
+    await v2db.insert('checklists', {
+      'id': 1, 'name': 'Monday', 'weekday': 1, 'user_id': 'local',
+      'created_at': now, 'updated_at': now,
+    });
+    await v2db.insert('templates', {
+      'id': 1, 'name': 'Legacy Template', 'user_id': 'local',
+      'created_at': now, 'updated_at': now,
+    });
+    await v2db.insert('checklist_items', {
+      'id': 1, 'checklist_id': 1, 'category': ' books ', 'name': 'Book A',
+      'position': 0, 'user_id': 'local', 'created_at': now, 'updated_at': now,
+    });
+    await v2db.insert('checklist_items', {
+      'id': 2, 'checklist_id': 1, 'category': 'Custom Kits', 'name': 'Kit 1',
+      'position': 0, 'user_id': 'local', 'created_at': now, 'updated_at': now,
+    });
+    await v2db.insert('template_items', {
+      'id': 1, 'template_id': 1, 'category': 'PAPERS', 'name': 'Paper 1',
+      'position': 0, 'user_id': 'local', 'created_at': now, 'updated_at': now,
+    });
+    await v2db.insert('daily_checklist_entries', {
+      'id': 1, 'checklist_date': '2026-11-30', 'source_item_id': 1,
+      'category': ' books ', 'name': 'Book A', 'position': 0,
+      'is_completed': 1, 'completed_at': now, 'user_id': 'local',
+      'created_at': now, 'updated_at': now, 'is_demo': 0,
+    });
+    await v2db.close();
+
+    await DatabaseService.instance.init(factory: factory, path: dbPath);
+    final db = await DatabaseService.instance.database;
+
+    final versionRows = await db.rawQuery('PRAGMA user_version');
+    expect((versionRows.first.values.first as num).toInt(), 3);
+
+    final categories = await CategoryService.instance.getCategories();
+    expect(categories.map((c) => c.name), containsAll(['Books', 'Papers', 'Custom Kits']));
+    // Defaults first when present
+    expect(categories[0].name, 'Books');
+    expect(categories[1].name, 'Papers');
+
+    final checklistItems = await db.query('checklist_items', orderBy: 'id ASC');
+    expect(checklistItems[0]['category'], 'Books'); // canonicalized
+    expect(checklistItems[1]['category'], 'Custom Kits');
+
+    final templateItems = await db.query('template_items');
+    expect(templateItems.single['category'], 'Papers'); // canonicalized
+
+    // Historical snapshot preserved exactly
+    final snapshot = await db.query('daily_checklist_entries');
+    expect(snapshot.single['category'], ' books ');
+    expect(snapshot.single['is_completed'], 1);
+
+    await DatabaseService.instance.resetForTesting();
+    await dir.delete(recursive: true);
+  });
+
+  test('category CRUD enforces normalization, duplicate prevention, and last-category rule', () async {
+    final categories = await CategoryService.instance.getCategories();
+    expect(categories.map((c) => c.name), ['Books', 'Papers', 'Equipment']);
+
+    final created = await CategoryService.instance.createCategory('  clinical   Tools ');
+    expect(created.name, 'clinical Tools');
+
+    await expectLater(
+      CategoryService.instance.createCategory('CLINICAL tools'),
+      throwsA(isA<StateError>()),
+    );
+
+    final renamed = await CategoryService.instance.renameCategory(created.id, 'Clinical Tools');
+    expect(renamed.name, 'Clinical Tools');
+
+    // Block deleting last category by creating a throwaway DB state: delete until 1
+    final all = await CategoryService.instance.getCategories();
+    for (final c in all.skip(1)) {
+      await CategoryService.instance.deleteCategory(
+        c.id,
+        mode: CategoryDeleteMode.deleteItems,
+      );
+    }
+    final remaining = await CategoryService.instance.getCategories();
+    expect(remaining, hasLength(1));
+    await expectLater(
+      CategoryService.instance.deleteCategory(
+        remaining.first.id,
+        mode: CategoryDeleteMode.deleteItems,
+      ),
+      throwsA(isA<StateError>()),
+    );
+  });
+
+  test('rename updates live items only and delete move/delete preserves historical snapshots', () async {
+    final monday = await ChecklistService.instance.getChecklistForWeekday(1);
+    final items = await ChecklistService.instance.getChecklistItems(monday!.id);
+    final bookItem = items.firstWhere((i) => i.category == 'Books');
+
+    final date = DateTime(2026, 11, 9);
+    await ChecklistService.instance.setItemCompleted(
+      date: date,
+      item: bookItem,
+      isCompleted: true,
+    );
+
+    final books = (await CategoryService.instance.getCategories())
+        .firstWhere((c) => c.name == 'Books');
+    await CategoryService.instance.renameCategory(books.id, 'Textbooks');
+
+    final updatedItems = await ChecklistService.instance.getChecklistItems(monday.id);
+    expect(updatedItems.where((i) => i.id == bookItem.id).single.category, 'Textbooks');
+
+    final entries = await ChecklistService.instance.getEntriesForDate(date);
+    final historical = entries.firstWhere((e) => e.sourceItemId == bookItem.id);
+    expect(historical.category, 'Books'); // preserved
+
+    // Delete move
+    final custom = await CategoryService.instance.createCategory('Custom');
+    await ChecklistService.instance.addItem(
+      checklistId: monday.id,
+      category: 'Custom',
+      name: 'Custom item',
+    );
+    final textbooks = (await CategoryService.instance.getCategories())
+        .firstWhere((c) => c.name == 'Textbooks');
+    final impact = await CategoryService.instance.getCategoryImpact(custom.id);
+    expect(impact.checklistItems, 1);
+
+    await CategoryService.instance.deleteCategory(
+      custom.id,
+      mode: CategoryDeleteMode.move,
+      targetCategoryId: textbooks.id,
+    );
+    final afterMove = await ChecklistService.instance.getChecklistItems(monday.id);
+    expect(afterMove.any((i) => i.name == 'Custom item' && i.category == 'Textbooks'), isTrue);
+
+    // Delete items
+    final toDelete = await CategoryService.instance.createCategory('To Delete');
+    await ChecklistService.instance.addItem(
+      checklistId: monday.id,
+      category: 'To Delete',
+      name: 'Disposable',
+    );
+    await CategoryService.instance.deleteCategory(
+      toDelete.id,
+      mode: CategoryDeleteMode.deleteItems,
+    );
+    final afterDelete = await ChecklistService.instance.getChecklistItems(monday.id);
+    expect(afterDelete.any((i) => i.name == 'Disposable'), isFalse);
+
+    // historical snapshot still preserved
+    final entriesAfter = await ChecklistService.instance.getEntriesForDate(date);
+    expect(entriesAfter.firstWhere((e) => e.sourceItemId == bookItem.id).category, 'Books');
+  });
+
+  test('templates and checklists work with custom categories', () async {
+    await CategoryService.instance.createCategory('Clinical');
+
+    final created = await TemplateService.instance.addTemplate('Clinical Day', {
+      'Clinical': ['Badge', 'Scrubs'],
+      'Books': ['Manual'],
+    });
+    expect(created, isTrue);
+
+    final template = await TemplateService.instance.getTemplateByName('Clinical Day');
+    expect(template, isNotNull);
+    expect(template!.items.any((i) => i.category == 'Clinical' && i.name == 'Badge'), isTrue);
+
+    final monday = await ChecklistService.instance.getChecklistForWeekday(1);
+    final applied = await TemplateService.instance.applyTemplate(
+      checklistId: monday!.id,
+      templateId: template.id,
+      replace: false,
+    );
+    expect(applied, isTrue);
+    final items = await ChecklistService.instance.getChecklistItems(monday.id);
+    expect(items.any((i) => i.category == 'Clinical' && i.name == 'Badge'), isTrue);
   });
 }

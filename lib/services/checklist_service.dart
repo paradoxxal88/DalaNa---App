@@ -1,9 +1,11 @@
+import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/checklist.dart';
 import '../models/checklist_item.dart';
 import '../models/daily_checklist_entry.dart';
 import '../models/model_utils.dart';
+import 'category_service.dart';
 import 'database_service.dart';
 
 class ChecklistService {
@@ -20,6 +22,32 @@ class ChecklistService {
     'Friday',
     'Saturday',
   ];
+
+  Future<void> Function()? _afterMutation;
+
+  /// Registers a callback invoked after successful checklist mutations.
+  ///
+  /// Used by app wiring to refresh cached widget data. Kept as a callback to
+  /// avoid a service import cycle.
+  void setMutationListener(Future<void> Function()? listener) {
+    _afterMutation = listener;
+  }
+
+  @visibleForTesting
+  void resetMutationListenerForTesting() {
+    _afterMutation = null;
+  }
+
+  Future<void> _notifyMutation() async {
+    final listener = _afterMutation;
+    if (listener == null) return;
+    try {
+      await listener();
+    } catch (error, stackTrace) {
+      debugPrint('ChecklistService: post-mutation hook failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+  }
 
   String get _user => DatabaseService.localUserId;
 
@@ -76,7 +104,7 @@ class ChecklistService {
       'updated_at': timestampString(now),
     });
 
-    return Checklist(
+    final checklist = Checklist(
       id: id,
       name: name.trim(),
       weekday: weekday,
@@ -84,6 +112,8 @@ class ChecklistService {
       createdAt: now,
       updatedAt: now,
     );
+    await _notifyMutation();
+    return checklist;
   }
 
   Future<void> renameChecklist(int checklistId, String name) async {
@@ -101,11 +131,14 @@ class ChecklistService {
 
   Future<void> deleteChecklist(int checklistId) async {
     final db = await _db;
-    await db.delete(
+    final count = await db.delete(
       'checklists',
       where: 'id = ? AND user_id = ?',
       whereArgs: [checklistId, _user],
     );
+    if (count > 0) {
+      await _notifyMutation();
+    }
   }
 
   Future<List<ChecklistItem>> getChecklistItems(int checklistId) async {
@@ -114,9 +147,28 @@ class ChecklistService {
       'checklist_items',
       where: 'checklist_id = ? AND user_id = ?',
       whereArgs: [checklistId, _user],
-      orderBy: 'category ASC, position ASC, id ASC',
+      orderBy: 'position ASC, id ASC',
     );
-    return rows.map(ChecklistItem.fromMap).toList();
+    final items = rows.map(ChecklistItem.fromMap).toList();
+    return _sortByCategoryOrder(items);
+  }
+
+  Future<List<ChecklistItem>> _sortByCategoryOrder(
+    List<ChecklistItem> items,
+  ) async {
+    final categories = await CategoryService.instance.getCategories();
+    final order = <String, int>{
+      for (var i = 0; i < categories.length; i++)
+        CategoryService.normalizeKey(categories[i].name): i,
+    };
+    items.sort((a, b) {
+      final ao = order[CategoryService.normalizeKey(a.category)] ?? 9999;
+      final bo = order[CategoryService.normalizeKey(b.category)] ?? 9999;
+      if (ao != bo) return ao.compareTo(bo);
+      if (a.position != b.position) return a.position.compareTo(b.position);
+      return a.id.compareTo(b.id);
+    });
+    return items;
   }
 
   Future<List<ChecklistWithItems>> getWeeklyChecklists() async {
@@ -134,10 +186,26 @@ class ChecklistService {
       orderBy: 'position ASC, id ASC',
     );
 
+    final categories = await CategoryService.instance.getCategories();
+    final order = <String, int>{
+      for (var i = 0; i < categories.length; i++)
+        CategoryService.normalizeKey(categories[i].name): i,
+    };
+
     final itemsByChecklist = <int, List<ChecklistItem>>{};
     for (final row in itemRows) {
       final item = ChecklistItem.fromMap(row);
       itemsByChecklist.putIfAbsent(item.checklistId, () => []).add(item);
+    }
+
+    for (final items in itemsByChecklist.values) {
+      items.sort((a, b) {
+        final ao = order[CategoryService.normalizeKey(a.category)] ?? 9999;
+        final bo = order[CategoryService.normalizeKey(b.category)] ?? 9999;
+        if (ao != bo) return ao.compareTo(bo);
+        if (a.position != b.position) return a.position.compareTo(b.position);
+        return a.id.compareTo(b.id);
+      });
     }
 
     return checklistRows.map((row) {
@@ -211,6 +279,9 @@ class ChecklistService {
         createdAt: now,
         updatedAt: now,
       );
+    }).then((item) async {
+      await _notifyMutation();
+      return item;
     });
   }
 
@@ -245,21 +316,27 @@ class ChecklistService {
       updates['position'] = (maxPosition ?? -1) + 1;
     }
 
-    await db.update(
+    final count = await db.update(
       'checklist_items',
       updates,
       where: 'id = ? AND user_id = ?',
       whereArgs: [itemId, _user],
     );
+    if (count > 0) {
+      await _notifyMutation();
+    }
   }
 
   Future<void> deleteItem(int itemId) async {
     final db = await _db;
-    await db.delete(
+    final count = await db.delete(
       'checklist_items',
       where: 'id = ? AND user_id = ?',
       whereArgs: [itemId, _user],
     );
+    if (count > 0) {
+      await _notifyMutation();
+    }
   }
 
   Future<void> reorderItems({
@@ -282,6 +359,9 @@ class ChecklistService {
         );
       }
     });
+    if (orderedItemIds.isNotEmpty) {
+      await _notifyMutation();
+    }
   }
 
   Future<DayChecklist> getDayChecklist(DateTime date) async {
@@ -289,13 +369,49 @@ class ChecklistService {
     final weekday = day.weekday;
 
     if (weekday < 1 || weekday > 6) {
-      return DayChecklist(date: day, checklist: null, items: const []);
+      return _emptyDayChecklist(day);
     }
 
     final checklist = await ensureChecklistForWeekday(weekday);
     final items = await getChecklistItems(checklist.id);
     await _syncSnapshotForDate(day, items);
 
+    return _buildDayChecklist(day: day, checklist: checklist, items: items);
+  }
+
+  /// Returns a read-only projection of the checklist for [date].
+  ///
+  /// Unlike [getDayChecklist], this never creates a missing weekday checklist
+  /// and never creates or refreshes daily snapshot rows. If no checklist exists
+  /// for the weekday, an empty projection is returned. If the checklist exists
+  /// but no snapshot entries exist yet, the live checklist items are returned
+  /// with their completion state defaulting to false.
+  Future<DayChecklist> getDayChecklistForDisplay(DateTime date) async {
+    final day = dateOnly(date);
+    final weekday = day.weekday;
+
+    if (weekday < 1 || weekday > 6) {
+      return _emptyDayChecklist(day);
+    }
+
+    final checklist = await getChecklistForWeekday(weekday);
+    if (checklist == null) {
+      return _emptyDayChecklist(day);
+    }
+
+    final items = await getChecklistItems(checklist.id);
+    return _buildDayChecklist(day: day, checklist: checklist, items: items);
+  }
+
+  DayChecklist _emptyDayChecklist(DateTime day) {
+    return DayChecklist(date: day, checklist: null, items: const []);
+  }
+
+  Future<DayChecklist> _buildDayChecklist({
+    required DateTime day,
+    required Checklist checklist,
+    required List<ChecklistItem> items,
+  }) async {
     final entries = await getEntriesForDate(day);
     final entriesBySource = <int, DailyChecklistEntry>{};
     for (final entry in entries) {
@@ -379,6 +495,7 @@ class ChecklistService {
         whereArgs: [rows.first['id'], _user],
       );
     });
+    await _notifyMutation();
   }
 
   Future<void> _syncSnapshotForDate(

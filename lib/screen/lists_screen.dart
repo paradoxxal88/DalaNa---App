@@ -1,13 +1,17 @@
 import 'package:flutter/material.dart';
 
 import '../models/app_categories.dart';
+import '../models/category.dart';
 import '../models/checklist.dart';
 import '../models/checklist_item.dart';
 import '../models/template.dart';
+import '../services/category_service.dart';
 import '../services/checklist_service.dart';
 import '../services/template_service.dart';
 import '../theme/app_colors.dart';
 
+import 'categories_screen.dart';
+import 'settings_screen.dart';
 import 'statistics_screen.dart';
 import 'template/template_screen.dart';
 
@@ -28,14 +32,14 @@ class _ListsScreenState extends State<ListsScreen> {
     'Saturday',
   ];
 
-  static const List<String> _categories = AppCategories.values;
-
   int _selectedDay = 0;
   bool _loading = true;
   Object? _error;
   List<ChecklistWithItems> _weeklyChecklists = const [];
+  List<Category> _categories = const [];
 
-  final Set<String> _expandedCategories = {'Books', 'Papers', 'Equipment'};
+  final Set<String> _expandedCategories = {};
+  final Set<String> _seenCategories = {};
 
   String get _selectedWeekday => _weekdays[_selectedDay];
 
@@ -52,9 +56,11 @@ class _ListsScreenState extends State<ListsScreen> {
   List<ChecklistItem> get _currentItems =>
       _selectedChecklistData?.items ?? const [];
 
+  List<String> get _categoryNames => _categories.map((c) => c.name).toList();
+
   Map<String, List<ChecklistItem>> get _groupedCurrentItems {
     final grouped = <String, List<ChecklistItem>>{
-      for (final category in _categories) category: <ChecklistItem>[],
+      for (final category in _categoryNames) category: <ChecklistItem>[],
     };
     for (final item in _currentItems) {
       grouped.putIfAbsent(item.category, () => []).add(item);
@@ -62,28 +68,11 @@ class _ListsScreenState extends State<ListsScreen> {
     return grouped;
   }
 
-  Color _accent(ThemeData theme) {
-    return theme.brightness == Brightness.light
-        ? AppColors.lightDarkPrimaryBlue
-        : AppColors.darkPrimaryBlue;
-  }
+  Color get _accent => AppColors.lightDarkPrimaryBlue;
 
-  Color _secondaryText(ThemeData theme) {
-    return theme.brightness == Brightness.light
-        ? AppColors.lightSecondaryText
-        : AppColors.darkSecondaryText;
-  }
+  Color get _secondaryText => AppColors.lightSecondaryText;
 
-  IconData _categoryIcon(String category) {
-    switch (category) {
-      case 'Books':
-        return Icons.menu_book_outlined;
-      case 'Papers':
-        return Icons.description_outlined;
-      default:
-        return Icons.medical_services_outlined;
-    }
-  }
+  IconData _categoryIcon(String category) => AppCategories.iconFor(category);
 
   @override
   void initState() {
@@ -100,9 +89,21 @@ class _ListsScreenState extends State<ListsScreen> {
     }
 
     try {
+      final categories = await CategoryService.instance.getCategories();
       final data = await ChecklistService.instance.getWeeklyChecklists();
       if (!mounted) return;
       setState(() {
+        _categories = categories;
+        final names = categories.map((c) => c.name).toSet();
+        for (final name in names) {
+          if (!_seenCategories.contains(name)) {
+            _expandedCategories.add(name);
+          }
+        }
+        _expandedCategories.removeWhere((name) => !names.contains(name));
+        _seenCategories
+          ..clear()
+          ..addAll(names);
         _weeklyChecklists = data;
         _loading = false;
         _error = null;
@@ -121,9 +122,12 @@ class _ListsScreenState extends State<ListsScreen> {
     final checklist = _selectedChecklist;
     if (checklist == null) return;
 
+    final categories = _categoryNames;
+    if (categories.isEmpty) return;
+
     final result = await showDialog<Map<String, String>>(
       context: context,
-      builder: (_) => const _ListItemDialog(),
+      builder: (_) => _ListItemDialog(categories: categories),
     );
 
     if (result == null || !mounted) return;
@@ -322,7 +326,7 @@ class _ListsScreenState extends State<ListsScreen> {
                 Text(
                   'Select a ready-made checklist for $_selectedWeekday.',
                   style: theme.textTheme.bodyMedium?.copyWith(
-                    color: _secondaryText(theme),
+                    color: _secondaryText,
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -332,7 +336,7 @@ class _ListsScreenState extends State<ListsScreen> {
                     child: ListTile(
                       leading: Icon(
                         Icons.layers_outlined,
-                        color: _accent(theme),
+                        color: _accent,
                       ),
                       title: Text(
                         template.name,
@@ -412,7 +416,7 @@ class _ListsScreenState extends State<ListsScreen> {
       }
 
       setState(() {
-        _expandedCategories.addAll(_categories);
+        _expandedCategories.addAll(_categoryNames);
       });
       await _loadLists();
 
@@ -454,22 +458,33 @@ class _ListsScreenState extends State<ListsScreen> {
     }
   }
 
+  Future<void> _openCategories() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (context) => const CategoriesScreen()),
+    );
+    if (mounted) {
+      await _loadLists();
+    }
+  }
+
   void _openToday() {
     if (Navigator.canPop(context)) {
       Navigator.pop(context);
     }
   }
 
-  void _showComingSoon() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('This section is coming soon')),
+  Future<void> _openSettings() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const SettingsScreen()),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final secondary = _secondaryText(theme);
+    final secondary = _secondaryText;
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -480,7 +495,12 @@ class _ListsScreenState extends State<ListsScreen> {
         ),
         actions: [
           IconButton(
-            onPressed: _showComingSoon,
+            onPressed: _openCategories,
+            icon: const Icon(Icons.category_outlined),
+            tooltip: 'Manage categories',
+          ),
+          IconButton(
+            onPressed: _openSettings,
             icon: const Icon(Icons.settings_outlined),
             tooltip: 'Settings',
           ),
@@ -531,11 +551,11 @@ class _ListsScreenState extends State<ListsScreen> {
                           : theme.colorScheme.onSurface,
                       fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                     ),
-                    selectedColor: _accent(theme),
+                    selectedColor: _accent,
                     backgroundColor: theme.colorScheme.surface,
                     side: BorderSide(
                       color: selected
-                          ? _accent(theme)
+                          ? _accent
                           : theme.colorScheme.outline,
                     ),
                     shape: const StadiumBorder(),
@@ -607,11 +627,11 @@ class _ListsScreenState extends State<ListsScreen> {
             else if (_error != null)
               _buildErrorCard()
             else ...[
-              for (final category in _categories)
+              for (final category in _categoryNames)
                 _buildCategoryCard(
                   theme: theme,
                   category: category,
-                  items: _groupedCurrentItems[category]!,
+                  items: _groupedCurrentItems[category] ?? const [],
                 ),
               const SizedBox(height: 8),
               FilledButton.icon(
@@ -685,7 +705,7 @@ class _ListsScreenState extends State<ListsScreen> {
 
   Widget _buildErrorCard() {
     final theme = Theme.of(context);
-    final secondary = _secondaryText(theme);
+    final secondary = _secondaryText;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 14),
@@ -727,8 +747,8 @@ class _ListsScreenState extends State<ListsScreen> {
     required List<ChecklistItem> items,
   }) {
     final expanded = _expandedCategories.contains(category);
-    final accent = _accent(theme);
-    final secondary = _secondaryText(theme);
+    final accent = _accent;
+    final secondary = _secondaryText;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 14),
@@ -855,7 +875,9 @@ class _ListsScreenState extends State<ListsScreen> {
 
 // ADD ITEM DIALOG
 class _ListItemDialog extends StatefulWidget {
-  const _ListItemDialog();
+  const _ListItemDialog({required this.categories});
+
+  final List<String> categories;
 
   @override
   State<_ListItemDialog> createState() => _ListItemDialogState();
@@ -864,8 +886,14 @@ class _ListItemDialog extends StatefulWidget {
 class _ListItemDialogState extends State<_ListItemDialog> {
   final TextEditingController _nameController = TextEditingController();
 
-  String _category = 'Books';
+  late String _category;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _category = widget.categories.first;
+  }
 
   @override
   void dispose() {
@@ -883,7 +911,10 @@ class _ListItemDialogState extends State<_ListItemDialog> {
       return;
     }
 
-    Navigator.pop(context, {'name': name, 'category': _category});
+    FocusManager.instance.primaryFocus?.unfocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.pop(context, {'name': name, 'category': _category});
+    });
   }
 
   @override
@@ -915,11 +946,14 @@ class _ListItemDialogState extends State<_ListItemDialog> {
           DropdownButtonFormField<String>(
             initialValue: _category,
             decoration: const InputDecoration(labelText: 'Category'),
-            items: const [
-              DropdownMenuItem(value: 'Books', child: Text('Books')),
-              DropdownMenuItem(value: 'Papers', child: Text('Papers')),
-              DropdownMenuItem(value: 'Equipment', child: Text('Equipment')),
-            ],
+            items: widget.categories
+                .map(
+                  (category) => DropdownMenuItem(
+                    value: category,
+                    child: Text(category),
+                  ),
+                )
+                .toList(),
             onChanged: (value) {
               if (value != null) {
                 setState(() {
@@ -968,7 +1002,10 @@ class _EditItemDialogState extends State<_EditItemDialog> {
   void _submit() {
     final trimmed = _nameController.text.trim();
     if (trimmed.isEmpty) return;
-    Navigator.pop(context, trimmed);
+    FocusManager.instance.primaryFocus?.unfocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.pop(context, trimmed);
+    });
   }
 
   @override

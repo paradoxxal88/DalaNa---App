@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../../models/app_categories.dart';
+import '../../models/category.dart';
 import '../../models/template.dart';
+import '../../services/category_service.dart';
 import '../../services/template_service.dart';
 import '../../theme/app_colors.dart';
 import '../lists_screen.dart';
+import '../settings_screen.dart';
 import '../statistics_screen.dart';
 import 'create_template.dart';
 
@@ -16,34 +19,18 @@ class TemplatesScreen extends StatefulWidget {
 }
 
 class _TemplatesScreenState extends State<TemplatesScreen> {
-  static const List<String> _categories = AppCategories.values;
-
   bool _loading = true;
   Object? _error;
   List<Template> _templates = const [];
+  List<Category> _categories = const [];
 
-  Color _accent(ThemeData theme) {
-    return theme.brightness == Brightness.light
-        ? AppColors.lightDarkPrimaryBlue
-        : AppColors.darkPrimaryBlue;
-  }
+  Color get _accent => AppColors.lightDarkPrimaryBlue;
 
-  Color _secondaryText(ThemeData theme) {
-    return theme.brightness == Brightness.light
-        ? AppColors.lightSecondaryText
-        : AppColors.darkSecondaryText;
-  }
+  Color get _secondaryText => AppColors.lightSecondaryText;
 
-  IconData _categoryIcon(String category) {
-    switch (category) {
-      case 'Books':
-        return Icons.menu_book_outlined;
-      case 'Papers':
-        return Icons.description_outlined;
-      default:
-        return Icons.medical_services_outlined;
-    }
-  }
+  List<String> get _categoryNames => _categories.map((c) => c.name).toList();
+
+  IconData _categoryIcon(String category) => AppCategories.iconFor(category);
 
   @override
   void initState() {
@@ -60,9 +47,11 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     }
 
     try {
+      final categories = await CategoryService.instance.getCategories();
       final templates = await TemplateService.instance.getTemplates();
       if (!mounted) return;
       setState(() {
+        _categories = categories;
         _templates = templates;
         _loading = false;
         _error = null;
@@ -108,8 +97,8 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     final rawItems = result['items'] as Map<String, dynamic>;
 
     final templateItems = <String, List<String>>{
-      for (final category in _categories)
-        category: List<String>.from(rawItems[category] as List),
+      for (final entry in rawItems.entries)
+        entry.key: List<String>.from(entry.value as List),
     };
 
     try {
@@ -162,7 +151,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
       showDragHandle: true,
       builder: (sheetContext) {
         final theme = Theme.of(sheetContext);
-        final secondary = _secondaryText(theme);
+        final secondary = _secondaryText;
         final grouped = template.itemsByCategory;
 
         return SafeArea(
@@ -185,10 +174,10 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
                     style: TextStyle(color: secondary),
                   ),
                   const SizedBox(height: 20),
-                  for (final category in _categories) ...[
+                  for (final category in _categoryNames) ...[
                     Row(
                       children: [
-                        Icon(_categoryIcon(category), color: _accent(theme)),
+                        Icon(_categoryIcon(category), color: _accent),
                         const SizedBox(width: 10),
                         Text(
                           category,
@@ -313,11 +302,11 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     }
   }
 
-  void _showComingSoon(String message) {
-    if (!mounted) return;
-
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+  Future<void> _openSettings() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const SettingsScreen()),
+    );
   }
 
   void _openPreviousScreen() {
@@ -329,7 +318,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final secondary = _secondaryText(theme);
+    final secondary = _secondaryText;
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -341,9 +330,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
         ),
         actions: [
           IconButton(
-            onPressed: () {
-              _showComingSoon('Settings are coming soon!');
-            },
+            onPressed: _openSettings,
             icon: const Icon(Icons.settings_outlined),
             tooltip: 'Settings',
           ),
@@ -561,8 +548,8 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     required ThemeData theme,
     required Template template,
   }) {
-    final accent = _accent(theme);
-    final secondary = _secondaryText(theme);
+    final accent = _accent;
+    final secondary = _secondaryText;
 
     final previewItems = template.items.map((item) => item.name).toList();
 

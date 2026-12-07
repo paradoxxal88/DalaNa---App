@@ -1,9 +1,10 @@
+import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 
-import '../models/app_categories.dart';
 import '../models/model_utils.dart';
 import '../models/template.dart';
 import '../models/template_item.dart';
+import 'category_service.dart';
 import 'database_service.dart';
 
 class TemplateService {
@@ -11,7 +12,27 @@ class TemplateService {
 
   static final TemplateService instance = TemplateService._();
 
-  static const List<String> categories = AppCategories.values;
+  Future<void> Function()? _afterMutation;
+
+  void setMutationListener(Future<void> Function()? listener) {
+    _afterMutation = listener;
+  }
+
+  @visibleForTesting
+  void resetMutationListenerForTesting() {
+    _afterMutation = null;
+  }
+
+  Future<void> _notifyMutation() async {
+    final listener = _afterMutation;
+    if (listener == null) return;
+    try {
+      await listener();
+    } catch (error, stackTrace) {
+      debugPrint('TemplateService: post-mutation hook failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+  }
 
   String get _user => DatabaseService.localUserId;
 
@@ -29,8 +50,14 @@ class TemplateService {
       'template_items',
       where: 'user_id = ?',
       whereArgs: [_user],
-      orderBy: 'category ASC, position ASC, id ASC',
+      orderBy: 'position ASC, id ASC',
     );
+
+    final categories = await CategoryService.instance.getCategories();
+    final categoryOrder = <String, int>{
+      for (var i = 0; i < categories.length; i++)
+        CategoryService.normalizeKey(categories[i].name): i,
+    };
 
     final itemsByTemplate = <int, List<TemplateItem>>{};
     for (final row in itemRows) {
@@ -38,12 +65,21 @@ class TemplateService {
       itemsByTemplate.putIfAbsent(item.templateId, () => []).add(item);
     }
 
+    for (final items in itemsByTemplate.values) {
+      items.sort((a, b) {
+        final aOrder = categoryOrder[CategoryService.normalizeKey(a.category)] ?? 9999;
+        final bOrder = categoryOrder[CategoryService.normalizeKey(b.category)] ?? 9999;
+        if (aOrder != bOrder) return aOrder.compareTo(bOrder);
+        if (a.position != b.position) return a.position.compareTo(b.position);
+        return a.id.compareTo(b.id);
+      });
+    }
+
     return templateRows.map((row) {
-      final template = Template.fromMap(
+      return Template.fromMap(
         row,
         items: itemsByTemplate[intValue(row['id'])] ?? const [],
       );
-      return template;
     }).toList();
   }
 
@@ -61,13 +97,24 @@ class TemplateService {
       'template_items',
       where: 'template_id = ? AND user_id = ?',
       whereArgs: [templateId, _user],
-      orderBy: 'category ASC, position ASC, id ASC',
+      orderBy: 'position ASC, id ASC',
     );
 
-    return Template.fromMap(
-      templateRows.first,
-      items: itemRows.map(TemplateItem.fromMap).toList(),
-    );
+    final categories = await CategoryService.instance.getCategories();
+    final categoryOrder = <String, int>{
+      for (var i = 0; i < categories.length; i++)
+        CategoryService.normalizeKey(categories[i].name): i,
+    };
+    final items = itemRows.map(TemplateItem.fromMap).toList()
+      ..sort((a, b) {
+        final aOrder = categoryOrder[CategoryService.normalizeKey(a.category)] ?? 9999;
+        final bOrder = categoryOrder[CategoryService.normalizeKey(b.category)] ?? 9999;
+        if (aOrder != bOrder) return aOrder.compareTo(bOrder);
+        if (a.position != b.position) return a.position.compareTo(b.position);
+        return a.id.compareTo(b.id);
+      });
+
+    return Template.fromMap(templateRows.first, items: items);
   }
 
   Future<Template?> getTemplateByName(String name) async {
@@ -178,6 +225,10 @@ class TemplateService {
 
     final db = await _db;
     final now = DateTime.now().toUtc();
+    final categories = await CategoryService.instance.getCategories();
+    final categoryNamesByKey = <String, String>{
+      for (final c in categories) CategoryService.normalizeKey(c.name): c.name,
+    };
 
     await db.transaction((txn) async {
       if (replace) {
@@ -197,36 +248,36 @@ class TemplateService {
       final existingByCategory = <String, Set<String>>{};
       for (final row in existingRows) {
         final category = row['category'] as String;
-        final name = row['name'] as String;
-        existingByCategory.putIfAbsent(category, () => {}).add(name);
+        final key = CategoryService.normalizeKey(category);
+        existingByCategory.putIfAbsent(key, () => {}).add(row['name'] as String);
       }
 
       final positionByCategory = <String, int>{};
-      for (final category in categories) {
+      for (final item in template.items) {
+        final key = CategoryService.normalizeKey(item.category);
+        if (positionByCategory.containsKey(key)) continue;
+        final resolvedName = categoryNamesByKey[key] ?? CategoryService.normalizeName(item.category);
         final maxRows = await txn.rawQuery(
           '''
           SELECT MAX(position) AS max_position
           FROM checklist_items
           WHERE checklist_id = ? AND category = ? AND user_id = ?
           ''',
-          [checklistId, category, _user],
+          [checklistId, resolvedName, _user],
         );
-        final maxPosition = maxRows.first['max_position'] as int?;
-        positionByCategory[category] = (maxPosition ?? -1) + 1;
+        positionByCategory[key] = (maxRows.first['max_position'] as int? ?? -1) + 1;
       }
 
       for (final templateItem in template.items) {
-        final category = templateItem.category;
-        final existingNames = existingByCategory.putIfAbsent(
-          category,
-          () => {},
-        );
+        final key = CategoryService.normalizeKey(templateItem.category);
+        final resolvedName = categoryNamesByKey[key] ?? CategoryService.normalizeName(templateItem.category);
+        final existingNames = existingByCategory.putIfAbsent(key, () => {});
         if (existingNames.contains(templateItem.name)) continue;
 
-        final position = positionByCategory[category] ?? 0;
+        final position = positionByCategory[key] ?? 0;
         await txn.insert('checklist_items', {
           'checklist_id': checklistId,
-          'category': category,
+          'category': resolvedName,
           'name': templateItem.name,
           'position': position,
           'user_id': _user,
@@ -235,10 +286,11 @@ class TemplateService {
           'updated_at': timestampString(now),
         });
         existingNames.add(templateItem.name);
-        positionByCategory[category] = position + 1;
+        positionByCategory[key] = position + 1;
       }
     });
 
+    await _notifyMutation();
     return true;
   }
 
@@ -248,15 +300,47 @@ class TemplateService {
     required Map<String, List<String>> items,
     required DateTime now,
   }) async {
-    for (final category in categories) {
-      final categoryItems = items[category] ?? const <String>[];
+    final categoryRows = await txn.query(
+      'categories',
+      columns: ['name', 'name_normalized'],
+      where: 'user_id = ?',
+      whereArgs: [_user],
+      orderBy: 'position ASC, id ASC',
+    );
+    final canonicalByKey = <String, String>{
+      for (final row in categoryRows)
+        row['name_normalized'] as String: row['name'] as String,
+    };
+
+    // Insert in category order, then any unknown categories at end (defensive).
+    final orderedKeys = <String>[];
+    final seen = <String>{};
+    for (final row in categoryRows) {
+      final key = row['name_normalized'] as String;
+      orderedKeys.add(key);
+      seen.add(key);
+    }
+    for (final entry in items.entries) {
+      final key = CategoryService.normalizeKey(entry.key);
+      if (key.isEmpty || seen.contains(key)) continue;
+      orderedKeys.add(key);
+      seen.add(key);
+    }
+
+    for (final key in orderedKeys) {
+      final canonicalName = canonicalByKey[key];
+      // Find matching input entry by normalized key
+      final inputEntry = items.entries.where(
+        (e) => CategoryService.normalizeKey(e.key) == key,
+      ).firstOrNull;
+      final categoryItems = inputEntry?.value ?? const <String>[];
+      final resolvedName = canonicalName ?? CategoryService.normalizeName(inputEntry?.key ?? key);
       for (var position = 0; position < categoryItems.length; position++) {
         final name = categoryItems[position].trim();
         if (name.isEmpty) continue;
-
         await txn.insert('template_items', {
           'template_id': templateId,
-          'category': category,
+          'category': resolvedName,
           'name': name,
           'position': position,
           'user_id': _user,

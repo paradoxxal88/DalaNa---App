@@ -17,20 +17,4 @@ abstract final class AppColors {
   static const lightBlueCardForeground = Color(0xFF153747);
   static const completedGreen = Color(0xFFA8CF93);
   static const completedForeground = Color(0xFF263D21);
-
-  // Dark mode
-  static const darkAppBackground = Color(0xFF171A1D);
-  static const darkSecondarySurface = Color(0xFF22272A);
-  static const darkElevatedSurface = Color(0xFF30373A);
-  static const darkOuterBackground = Color(0xFF101315);
-  static const darkPrimaryBlue = Color(0xFF8BCBEA);
-  static const darkLightPrimaryBlue = Color(0xFFA7DAF1);
-  static const darkPrimaryContainer = Color(0xFF244C60);
-  static const darkOnPrimaryContainer = Color(0xFFD8EFF9);
-  static const darkMainText = Color(0xFFF2F1DD);
-  static const darkSecondaryText = Color(0xFFB7B5A1);
-  static const darkOutline = Color(0xFF535B5D);
-  static const darkLemonAccent = Color(0xFFE9E681);
-  static const darkLemonContainer = Color(0xFF4C4A25);
-  static const darkBlueCardForeground = Color(0xFF102F3E);
 }

@@ -11,7 +11,7 @@ class DatabaseService {
   static final DatabaseService instance = DatabaseService._();
 
   static const String databaseName = 'dalana.db';
-  static const int databaseVersion = 2;
+  static const int databaseVersion = 3;
   static const String localUserId = 'local';
 
   Database? _database;
@@ -100,12 +100,29 @@ class DatabaseService {
           ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0
         ''');
         break;
+      case 3:
+        await _migrateToV3(db);
+        break;
       default:
         break;
     }
   }
 
   Future<void> _createTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE categories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        name_normalized TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        user_id TEXT NOT NULL DEFAULT 'local',
+        cloud_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (user_id, name_normalized)
+      )
+    ''');
+
     await db.execute('''
       CREATE TABLE templates (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -187,6 +204,11 @@ class DatabaseService {
 
   Future<void> _createIndexes(Database db) async {
     await db.execute('''
+      CREATE INDEX idx_categories_user_position
+      ON categories (user_id, position, id)
+    ''');
+
+    await db.execute('''
       CREATE INDEX idx_template_items_template
       ON template_items (template_id, category, position)
     ''');
@@ -216,6 +238,19 @@ class DatabaseService {
   Future<void> _seedDefaults(Database db) async {
     final now = DateTime.now().toUtc().toIso8601String();
     const userId = localUserId;
+
+    for (var i = 0; i < AppCategories.defaultNames.length; i++) {
+      final name = AppCategories.defaultNames[i];
+      await db.insert('categories', {
+        'name': name,
+        'name_normalized': _normalizeCategoryKey(name),
+        'position': i,
+        'user_id': userId,
+        'cloud_id': null,
+        'created_at': now,
+        'updated_at': now,
+      });
+    }
 
     const templates = <String, Map<String, List<String>>>{
       'Class Day Essentials': {
@@ -250,7 +285,7 @@ class DatabaseService {
         'updated_at': now,
       });
 
-      for (final category in AppCategories.values) {
+      for (final category in AppCategories.defaultNames) {
         final items = entry.value[category] ?? const <String>[];
         for (var position = 0; position < items.length; position++) {
           await db.insert('template_items', {
@@ -304,7 +339,7 @@ class DatabaseService {
     for (final dayEntry in weekdayItems.entries) {
       final checklistId = checklistIds[dayEntry.key]!;
 
-      for (final category in AppCategories.values) {
+      for (final category in AppCategories.defaultNames) {
         final items = dayEntry.value[category] ?? const <String>[];
         for (var position = 0; position < items.length; position++) {
           await db.insert('checklist_items', {
@@ -320,5 +355,151 @@ class DatabaseService {
         }
       }
     }
+  }
+
+  Future<void> _migrateToV3(Database db) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    const userId = localUserId;
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS categories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        name_normalized TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        user_id TEXT NOT NULL DEFAULT 'local',
+        cloud_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (user_id, name_normalized)
+      )
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_categories_user_position
+      ON categories (user_id, position, id)
+    ''');
+
+    // Collect distinct live category strings from checklist/template items.
+    final rawNames = <String>[];
+    final checklistRows = await db.rawQuery(
+      'SELECT DISTINCT category FROM checklist_items WHERE user_id = ?',
+      [userId],
+    );
+    for (final row in checklistRows) {
+      final value = row['category'];
+      if (value is String && value.trim().isNotEmpty) rawNames.add(value);
+    }
+    final templateRows = await db.rawQuery(
+      'SELECT DISTINCT category FROM template_items WHERE user_id = ?',
+      [userId],
+    );
+    for (final row in templateRows) {
+      final value = row['category'];
+      if (value is String && value.trim().isNotEmpty) rawNames.add(value);
+    }
+
+    // Dedupe by normalized key, preferring default display names.
+    final canonicalByKey = <String, String>{};
+    for (final name in rawNames) {
+      final normalized = _normalizeCategoryName(name);
+      final key = _normalizeCategoryKey(normalized);
+      if (key.isEmpty) continue;
+      canonicalByKey.putIfAbsent(key, () => normalized);
+    }
+    for (final defaultName in AppCategories.defaultNames) {
+      final key = _normalizeCategoryKey(defaultName);
+      if (canonicalByKey.containsKey(key)) {
+        canonicalByKey[key] = defaultName;
+      }
+    }
+
+    // Deterministic order: defaults first (in default order), then others alpha.
+    final orderedKeys = <String>[];
+    for (final defaultName in AppCategories.defaultNames) {
+      final key = _normalizeCategoryKey(defaultName);
+      if (canonicalByKey.containsKey(key)) orderedKeys.add(key);
+    }
+    final otherKeys = canonicalByKey.keys
+        .where((k) => !orderedKeys.contains(k))
+        .toList()
+      ..sort();
+    orderedKeys.addAll(otherKeys);
+
+    for (var i = 0; i < orderedKeys.length; i++) {
+      final key = orderedKeys[i];
+      final name = canonicalByKey[key]!;
+      await db.insert(
+        'categories',
+        {
+          'name': name,
+          'name_normalized': key,
+          'position': i,
+          'user_id': userId,
+          'cloud_id': null,
+          'created_at': now,
+          'updated_at': now,
+        },
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
+
+    // Canonicalize live item category text. Historical snapshots are preserved.
+    for (final entry in canonicalByKey.entries) {
+      await _canonicalizeLiveCategory(db, userId, entry.key, entry.value, now);
+    }
+  }
+
+  Future<void> _canonicalizeLiveCategory(
+    Database db,
+    String userId,
+    String normalizedKey,
+    String canonicalName,
+    String now,
+  ) async {
+    final checklistRows = await db.query(
+      'checklist_items',
+      columns: ['id', 'category'],
+      where: 'user_id = ?',
+      whereArgs: [userId],
+    );
+    for (final row in checklistRows) {
+      final category = row['category'] as String? ?? '';
+      if (category == canonicalName) continue;
+      if (_normalizeCategoryKey(category) == normalizedKey) {
+        await db.update(
+          'checklist_items',
+          {'category': canonicalName, 'updated_at': now},
+          where: 'id = ? AND user_id = ?',
+          whereArgs: [row['id'], userId],
+        );
+      }
+    }
+
+    final templateRows = await db.query(
+      'template_items',
+      columns: ['id', 'category'],
+      where: 'user_id = ?',
+      whereArgs: [userId],
+    );
+    for (final row in templateRows) {
+      final category = row['category'] as String? ?? '';
+      if (category == canonicalName) continue;
+      if (_normalizeCategoryKey(category) == normalizedKey) {
+        await db.update(
+          'template_items',
+          {'category': canonicalName, 'updated_at': now},
+          where: 'id = ? AND user_id = ?',
+          whereArgs: [row['id'], userId],
+        );
+      }
+    }
+  }
+
+  static String _normalizeCategoryName(String name) {
+    return name.trim().replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  static String _normalizeCategoryKey(String name) {
+    return _normalizeCategoryName(name).toLowerCase();
   }
 }

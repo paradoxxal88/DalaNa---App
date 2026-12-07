@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../models/app_categories.dart';
+import '../../models/category.dart';
 import '../../models/template.dart';
+import '../../services/category_service.dart';
 import '../../theme/app_colors.dart';
 
 class CreateTemplateScreen extends StatefulWidget {
@@ -16,51 +18,88 @@ class CreateTemplateScreen extends StatefulWidget {
 class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
   final _nameController = TextEditingController();
 
-  static const List<String> _categories = AppCategories.values;
+  List<Category> _categories = const [];
+  bool _loading = true;
+  Object? _error;
+  String _selectedCategory = '';
 
-  static const Map<String, IconData> _categoryIcons = {
-    'Books': Icons.menu_book_outlined,
-    'Papers': Icons.description_outlined,
-    'Equipment': Icons.medical_services_outlined,
-  };
-
-  String _selectedCategory = 'Books';
-
-  final Map<String, List<String>> _items = {
-    'Books': [],
-    'Papers': [],
-    'Equipment': [],
-  };
+  final Map<String, List<String>> _items = {};
 
   bool get _isEditing => widget.initialTemplate != null;
+
+  List<String> get _categoryNames => _categories.map((c) => c.name).toList();
 
   @override
   void initState() {
     super.initState();
-
     final template = widget.initialTemplate;
-    if (template == null) return;
+    if (template != null) {
+      _nameController.text = template.name;
+    }
+    _loadCategories();
+  }
 
-    _nameController.text = template.name;
-    for (final category in _categories) {
-      _items[category] = template.items
-          .where((item) => item.category == category)
-          .map((item) => item.name)
-          .toList();
+  Future<void> _loadCategories() async {
+    try {
+      final categories = await CategoryService.instance.getCategories();
+      if (!mounted) return;
+      setState(() {
+        _categories = categories;
+        _items.clear();
+        final template = widget.initialTemplate;
+        final templateByKey = <String, List<String>>{};
+        if (template != null) {
+          for (final item in template.items) {
+            final key = CategoryService.normalizeKey(item.category);
+            templateByKey.putIfAbsent(key, () => []).add(item.name);
+          }
+        }
+        for (final category in categories) {
+          final key = CategoryService.normalizeKey(category.name);
+          _items[category.name] = List<String>.from(templateByKey.remove(key) ?? const []);
+        }
+        // Preserve any template items whose category no longer exists.
+        for (final entry in templateByKey.entries) {
+          final key = entry.key;
+          final name = entry.value.isNotEmpty
+              ? CategoryService.normalizeName(
+                  template!.items.firstWhere(
+                    (i) => CategoryService.normalizeKey(i.category) == key,
+                  ).category,
+                )
+              : key;
+          _items[name] = List<String>.from(entry.value);
+          if (!_categories.any((c) => CategoryService.normalizeKey(c.name) == key)) {
+            _categories = [
+              ..._categories,
+              Category(
+                id: -1,
+                name: name,
+                nameNormalized: key,
+                position: _categories.length,
+                userId: 'local',
+                createdAt: DateTime.now().toUtc(),
+                updatedAt: DateTime.now().toUtc(),
+              ),
+            ];
+          }
+        }
+        _selectedCategory = _categoryNames.isNotEmpty ? _categoryNames.first : '';
+        _loading = false;
+        _error = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error;
+      });
     }
   }
 
-  Color _accent(ThemeData theme) {
-    return theme.brightness == Brightness.light
-        ? AppColors.lightDarkPrimaryBlue
-        : AppColors.darkPrimaryBlue;
-  }
+  Color get _accent => AppColors.lightDarkPrimaryBlue;
 
-  Color _secondaryText(ThemeData theme) {
-    return theme.brightness == Brightness.light
-        ? AppColors.lightSecondaryText
-        : AppColors.darkSecondaryText;
-  }
+  Color get _secondaryText => AppColors.lightSecondaryText;
 
   int get _totalItems {
     return _items.values.fold<int>(
@@ -86,7 +125,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
         return _TemplateItemDialog(
           existingItem: existingItem,
           existingCategory: existingCategory,
-          categories: _categories,
+          categories: _categoryNames,
           initialCategory: _selectedCategory,
         );
       },
@@ -102,6 +141,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
         _items[existingCategory]!.remove(existingItem);
       }
 
+      _items.putIfAbsent(newCategory, () => []);
       _items[newCategory]!.add(newName);
       _selectedCategory = newCategory;
     });
@@ -166,7 +206,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
     final templateData = <String, dynamic>{
       'name': templateName,
       'items': {
-        for (final category in _categories)
+        for (final category in _categoryNames)
           category: List<String>.from(_items[category]!),
       },
     };
@@ -198,7 +238,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
                   Text(
                     'Template Preview',
                     style: theme.textTheme.titleSmall?.copyWith(
-                      color: _accent(theme),
+                      color: _accent,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
@@ -212,13 +252,13 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
                   const SizedBox(height: 4),
                   Text(
                     '$_totalItems items included',
-                    style: TextStyle(color: _secondaryText(theme)),
+                    style: TextStyle(color: _secondaryText),
                   ),
                   const SizedBox(height: 20),
-                  for (final category in _categories) ...[
+                  for (final category in _categoryNames) ...[
                     Row(
                       children: [
-                        Icon(_categoryIcons[category], color: _accent(theme)),
+                        Icon(AppCategories.iconFor(category), color: _accent),
                         const SizedBox(width: 10),
                         Text(
                           category,
@@ -229,7 +269,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
                         const Spacer(),
                         Text(
                           '${_items[category]!.length}',
-                          style: TextStyle(color: _secondaryText(theme)),
+                          style: TextStyle(color: _secondaryText),
                         ),
                       ],
                     ),
@@ -239,7 +279,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
                         padding: const EdgeInsets.only(left: 34, bottom: 12),
                         child: Text(
                           'No items added',
-                          style: TextStyle(color: _secondaryText(theme)),
+                          style: TextStyle(color: _secondaryText),
                         ),
                       )
                     else
@@ -250,7 +290,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
                             children: [
                               Text(
                                 '${entry.key + 1}.',
-                                style: TextStyle(color: _secondaryText(theme)),
+                                style: TextStyle(color: _secondaryText),
                               ),
                               const SizedBox(width: 10),
                               Expanded(child: Text(entry.value)),
@@ -272,8 +312,8 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final accent = _accent(theme);
-    final secondary = _secondaryText(theme);
+    final accent = _accent;
+    final secondary = _secondaryText;
 
     return Scaffold(
       appBar: AppBar(
@@ -289,7 +329,32 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
       ),
 
       body: SafeArea(
-        child: ListView(
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : _error != null
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('Could not load categories: $_error'),
+                      const SizedBox(height: 12),
+                      OutlinedButton(
+                        onPressed: () {
+                          setState(() {
+                            _loading = true;
+                            _error = null;
+                          });
+                          _loadCategories();
+                        },
+                        child: const Text('Retry'),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            : ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
             Text(
@@ -366,7 +431,7 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
                 labelText: 'Add item under',
                 prefixIcon: Icon(Icons.category_outlined),
               ),
-              items: _categories.map((category) {
+              items: _categoryNames.map((category) {
                 return DropdownMenuItem(value: category, child: Text(category));
               }).toList(),
               onChanged: (value) {
@@ -395,13 +460,13 @@ class _CreateTemplateScreenState extends State<CreateTemplateScreen> {
             const SizedBox(height: 20),
 
             // NUMBERED ITEM LIST, GROUPED BY CATEGORY
-            for (final category in _categories)
+            for (final category in _categoryNames)
               if (_items[category]!.isNotEmpty) ...[
                 Padding(
                   padding: const EdgeInsets.only(top: 8, bottom: 8),
                   child: Row(
                     children: [
-                      Icon(_categoryIcons[category], color: accent),
+                      Icon(AppCategories.iconFor(category), color: accent),
                       const SizedBox(width: 10),
                       Text(
                         category,
@@ -647,7 +712,10 @@ class _TemplateItemDialogState extends State<_TemplateItemDialog> {
 
     _controller = TextEditingController(text: widget.existingItem ?? '');
 
-    _selectedCategory = widget.existingCategory ?? widget.initialCategory;
+    final initial = widget.existingCategory ?? widget.initialCategory;
+    _selectedCategory = widget.categories.contains(initial)
+        ? initial
+        : (widget.categories.isNotEmpty ? widget.categories.first : initial);
   }
 
   @override
@@ -666,7 +734,10 @@ class _TemplateItemDialogState extends State<_TemplateItemDialog> {
       return;
     }
 
-    Navigator.pop(context, {'name': name, 'category': _selectedCategory});
+    FocusManager.instance.primaryFocus?.unfocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.pop(context, {'name': name, 'category': _selectedCategory});
+    });
   }
 
   @override

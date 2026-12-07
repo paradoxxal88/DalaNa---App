@@ -29,32 +29,6 @@ abstract final class AppTheme {
     );
   }
 
-  static ThemeData get dark {
-    final scheme = ColorScheme(
-      brightness: Brightness.dark,
-      primary: AppColors.darkPrimaryBlue,
-      onPrimary: AppColors.darkBlueCardForeground,
-      secondary: AppColors.darkLemonAccent,
-      onSecondary: AppColors.darkLemonContainer,
-      error: const Color(0xFFFFB4AB),
-      onError: const Color(0xFF690005),
-      surface: AppColors.darkSecondarySurface,
-      onSurface: AppColors.darkMainText,
-      outline: AppColors.darkOutline,
-    );
-
-    return _build(
-      scheme,
-      AppColors.darkAppBackground,
-      AppColors.darkSecondarySurface,
-      AppColors.darkMainText,
-      AppColors.darkSecondaryText,
-      AppColors.darkOutline,
-      AppColors.darkPrimaryContainer,
-      AppColors.darkOnPrimaryContainer,
-    );
-  }
-
   static ThemeData _build(
     ColorScheme scheme,
     Color background,

@@ -2,31 +2,37 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/app_categories.dart';
+import '../models/category.dart';
 import '../models/checklist.dart';
 import '../models/checklist_item.dart';
 import '../models/model_utils.dart';
+import '../services/category_service.dart';
 import '../services/checklist_service.dart';
+import '../services/reminder_service.dart';
 import '../theme/app_colors.dart';
 import 'lists_screen.dart';
+import 'settings_screen.dart';
 import 'statistics_screen.dart';
 import 'template/template_screen.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, this.initialDate});
+  const HomeScreen({super.key, this.initialDate, this.initialShowTomorrow = false});
 
   final DateTime? initialDate;
+  final bool initialShowTomorrow;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  bool _showTomorrow = false;
+  late bool _showTomorrow;
   bool _loading = true;
   Object? _error;
   late final DateTime _baseDate;
   DayChecklist? _today;
   DayChecklist? _tomorrow;
+  List<Category> _categories = const [];
   final ScrollController _scrollController = ScrollController();
 
   DateTime get _selectedDate {
@@ -37,10 +43,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   List<DayChecklistItem> get _selectedItems => _selectedDay?.items ?? const [];
 
+  List<String> get _categoryNames => _categories.map((c) => c.name).toList();
+
   Map<String, List<DayChecklistItem>> get _groupedItems {
     final grouped = <String, List<DayChecklistItem>>{
-      for (final category in AppCategories.values)
-        category: <DayChecklistItem>[],
+      for (final category in _categoryNames) category: <DayChecklistItem>[],
     };
 
     for (final item in _selectedItems) {
@@ -50,17 +57,9 @@ class _HomeScreenState extends State<HomeScreen> {
     return grouped;
   }
 
-  Color _accent(ThemeData theme) {
-    return theme.brightness == Brightness.light
-        ? AppColors.lightDarkPrimaryBlue
-        : AppColors.darkPrimaryBlue;
-  }
+  Color get _accent => AppColors.lightDarkPrimaryBlue;
 
-  Color _secondaryText(ThemeData theme) {
-    return theme.brightness == Brightness.light
-        ? AppColors.lightSecondaryText
-        : AppColors.darkSecondaryText;
-  }
+  Color get _secondaryText => AppColors.lightSecondaryText;
 
   int _itemCount(bool tomorrow) {
     final day = tomorrow ? _tomorrow : _today;
@@ -113,6 +112,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _showTomorrow = widget.initialShowTomorrow;
     _baseDate = widget.initialDate ?? DateTime.now();
     _loadData();
   }
@@ -129,6 +129,7 @@ class _HomeScreenState extends State<HomeScreen> {
       final todayDate = dateOnly(_baseDate);
       final tomorrowDate = todayDate.add(const Duration(days: 1));
 
+      final categories = await CategoryService.instance.getCategories();
       final today = await ChecklistService.instance.getDayChecklist(todayDate);
       final tomorrow = await ChecklistService.instance.getDayChecklist(
         tomorrowDate,
@@ -137,11 +138,17 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!mounted) return;
 
       setState(() {
+        _categories = categories;
         _today = today;
         _tomorrow = tomorrow;
         _loading = false;
         _error = null;
       });
+      try {
+        await ReminderService.instance.reconcile();
+      } catch (error) {
+        debugPrint('Reminder reconcile failed: $error');
+      }
     } catch (error) {
       if (!mounted) return;
 
@@ -240,6 +247,11 @@ class _HomeScreenState extends State<HomeScreen> {
         item: item,
         isCompleted: isCompleted,
       );
+      try {
+        await ReminderService.instance.onChecklistCompletedChange(date);
+      } catch (error) {
+        debugPrint('Reminder update failed: $error');
+      }
     } catch (error) {
       if (!mounted) return;
 
@@ -258,9 +270,12 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
+    final categories = _categoryNames;
+    if (categories.isEmpty) return;
+
     final result = await showDialog<Map<String, String>>(
       context: context,
-      builder: (_) => const _HomeAddItemDialog(),
+      builder: (_) => _HomeAddItemDialog(categories: categories),
     );
 
     if (result == null || !mounted) return;
@@ -318,16 +333,17 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _showComingSoon() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('This section is coming soon')),
+  Future<void> _openSettings() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const SettingsScreen()),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final secondary = _secondaryText(theme);
+    final secondary = _secondaryText;
 
     final date = _selectedDate;
 
@@ -340,7 +356,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         actions: [
           IconButton(
-            onPressed: _showComingSoon,
+            onPressed: _openSettings,
             icon: const Icon(Icons.settings_outlined),
             tooltip: 'Settings',
           ),
@@ -412,7 +428,7 @@ class _HomeScreenState extends State<HomeScreen> {
               else if (_selectedItems.isEmpty)
                 _buildEmptyState(theme, secondary)
               else
-                ...AppCategories.values
+                ..._categoryNames
                     .where(
                       (category) =>
                           (_groupedItems[category]?.isNotEmpty ?? false),
@@ -421,7 +437,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       (category) => _buildCategoryCard(
                         theme,
                         category,
-                        _groupedItems[category]!,
+                        _groupedItems[category] ?? const [],
                       ),
                     ),
 
@@ -433,7 +449,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 label: const Text('Add item'),
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size(double.infinity, 52),
-                  foregroundColor: _accent(theme),
+                  foregroundColor: _accent,
                   side: BorderSide(color: theme.colorScheme.outline),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),
@@ -490,7 +506,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildDaySelector(ThemeData theme, Color secondary) {
-    final accent = _accent(theme);
+    final accent = _accent;
 
     return SegmentedButton<String>(
       showSelectedIcon: false,
@@ -546,7 +562,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildProgressCard(ThemeData theme, Color secondary) {
     final fraction = _totalItems == 0 ? 0.0 : _completedItems / _totalItems;
 
-    final accent = _accent(theme);
+    final accent = _accent;
     final track = theme.colorScheme.outline.withValues(alpha: 0.3);
 
     return Card(
@@ -658,17 +674,13 @@ class _HomeScreenState extends State<HomeScreen> {
     String category,
     List<DayChecklistItem> items,
   ) {
-    final secondary = _secondaryText(theme);
+    final secondary = _secondaryText;
 
     final completed = items.where((item) => item.isCompleted).length;
 
     final fraction = items.isEmpty ? 0.0 : completed / items.length;
 
-    final icon = switch (category) {
-      'Books' => Icons.menu_book_outlined,
-      'Papers' => Icons.description_outlined,
-      _ => Icons.medical_services_outlined,
-    };
+    final icon = AppCategories.iconFor(category);
 
     return Card(
       margin: const EdgeInsets.only(bottom: 14),
@@ -687,7 +699,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: theme.colorScheme.primaryContainer,
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Icon(icon, color: _accent(theme)),
+                  child: Icon(icon, color: _accent),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -715,7 +727,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 backgroundColor: theme.colorScheme.primaryContainer.withValues(
                   alpha: 0.6,
                 ),
-                valueColor: AlwaysStoppedAnimation(_accent(theme)),
+                valueColor: AlwaysStoppedAnimation(_accent),
               ),
             ),
             const SizedBox(height: 8),
@@ -729,7 +741,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 checkColor: theme.colorScheme.onPrimary,
                 fillColor: WidgetStateProperty.resolveWith((states) {
                   return states.contains(WidgetState.selected)
-                      ? _accent(theme)
+                      ? _accent
                       : null;
                 }),
                 title: Text(
@@ -854,19 +866,25 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _HomeAddItemDialog extends StatefulWidget {
-  const _HomeAddItemDialog();
+  const _HomeAddItemDialog({required this.categories});
+
+  final List<String> categories;
 
   @override
   State<_HomeAddItemDialog> createState() => _HomeAddItemDialogState();
 }
 
 class _HomeAddItemDialogState extends State<_HomeAddItemDialog> {
-  static const _categories = AppCategories.values;
-
   final TextEditingController _nameController = TextEditingController();
 
-  String _category = 'Books';
+  late String _category;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _category = widget.categories.first;
+  }
 
   @override
   void dispose() {
@@ -884,7 +902,10 @@ class _HomeAddItemDialogState extends State<_HomeAddItemDialog> {
       return;
     }
 
-    Navigator.pop(context, {'name': name, 'category': _category});
+    FocusManager.instance.primaryFocus?.unfocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.pop(context, {'name': name, 'category': _category});
+    });
   }
 
   @override
@@ -916,7 +937,7 @@ class _HomeAddItemDialogState extends State<_HomeAddItemDialog> {
           DropdownButtonFormField<String>(
             initialValue: _category,
             decoration: const InputDecoration(labelText: 'Category'),
-            items: _categories
+            items: widget.categories
                 .map(
                   (category) =>
                       DropdownMenuItem(value: category, child: Text(category)),

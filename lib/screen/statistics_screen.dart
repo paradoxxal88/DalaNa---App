@@ -4,6 +4,7 @@ import '../models/statistics_summary.dart';
 import '../services/statistics_service.dart';
 import '../theme/app_colors.dart';
 import 'lists_screen.dart';
+import 'settings_screen.dart';
 import 'template/template_screen.dart';
 
 class StatisticsScreen extends StatefulWidget {
@@ -18,17 +19,9 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
   Object? _error;
   StatisticsSummary? _summary;
 
-  Color _accent(ThemeData theme) {
-    return theme.brightness == Brightness.light
-        ? AppColors.lightDarkPrimaryBlue
-        : AppColors.darkPrimaryBlue;
-  }
+  Color get _accent => AppColors.lightDarkPrimaryBlue;
 
-  Color _secondaryText(ThemeData theme) {
-    return theme.brightness == Brightness.light
-        ? AppColors.lightSecondaryText
-        : AppColors.darkSecondaryText;
-  }
+  Color get _secondaryText => AppColors.lightSecondaryText;
 
   @override
   void initState() {
@@ -67,16 +60,17 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     }
   }
 
-  void _showComingSoon() {
-    ScaffoldMessenger.of(
+  Future<void> _openSettings() async {
+    await Navigator.push(
       context,
-    ).showSnackBar(const SnackBar(content: Text('Settings are coming soon!')));
+      MaterialPageRoute(builder: (_) => const SettingsScreen()),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final secondary = _secondaryText(theme);
+    final secondary = _secondaryText;
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -92,7 +86,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
             tooltip: 'Refresh statistics',
           ),
           IconButton(
-            onPressed: _showComingSoon,
+            onPressed: _openSettings,
             icon: const Icon(Icons.settings_outlined),
             tooltip: 'Settings',
           ),
@@ -337,7 +331,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                 minHeight: 10,
                 backgroundColor: theme.colorScheme.onPrimaryContainer
                     .withValues(alpha: 0.18),
-                color: _accent(theme),
+                color: _accent,
               ),
             ),
             const SizedBox(height: 10),
@@ -418,7 +412,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                     fontFamily: 'GochiHand',
                     fontSize: 44,
                     height: 0.9,
-                    color: _accent(theme),
+                    color: _accent,
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -440,7 +434,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                     secondary,
                     value: '${summary.last30Completed}',
                     label: 'Packed',
-                    color: _accent(theme),
+                    color: _accent,
                   ),
                 ),
                 Expanded(
@@ -600,7 +594,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                       height: height,
                       width: double.infinity,
                       decoration: BoxDecoration(
-                        color: _accent(theme),
+                        color: _accent,
                         borderRadius: BorderRadius.circular(8),
                       ),
                     ),
@@ -637,7 +631,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
         padding: const EdgeInsets.symmetric(vertical: 15, horizontal: 10),
         child: Column(
           children: [
-            Icon(icon, size: 22, color: _accent(theme)),
+            Icon(icon, size: 22, color: _accent),
             const SizedBox(height: 7),
             Text(
               value,
