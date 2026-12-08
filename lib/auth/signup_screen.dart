@@ -20,7 +20,7 @@ class _SignupScreenState extends State<SignupScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
-  final _firebaseService = FirebaseService();
+  FirebaseService? _firebaseService;
 
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
@@ -39,12 +39,33 @@ class _SignupScreenState extends State<SignupScreen> {
       return;
     }
 
+    final firebaseService = _firebaseService;
+    FirebaseService? service = firebaseService;
+    if (service == null) {
+      try {
+        service = FirebaseService();
+        _firebaseService = service;
+      } catch (_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Authentication is currently unavailable. Please try again later.',
+              ),
+            ),
+          );
+        return;
+      }
+    }
+
     setState(() {
       _isLoading = true;
     });
 
     try {
-      await _firebaseService.createAccountWithEmail(
+      await service.createAccountWithEmail(
         email: _emailController.text.trim(),
         password: _passwordController.text,
       );

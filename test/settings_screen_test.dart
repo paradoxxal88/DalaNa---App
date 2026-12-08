@@ -1,7 +1,11 @@
+// ignore_for_file: depend_on_referenced_packages, implementation_imports
+import 'package:dalana_app/auth/login_screen.dart';
 import 'package:dalana_app/screen/reminder_settings_screen.dart';
 import 'package:dalana_app/screen/settings_screen.dart';
 import 'package:dalana_app/services/reminder_service.dart';
 import 'package:dalana_app/theme/app_theme.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_core_platform_interface/src/pigeon/mocks.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,7 +13,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUp(() {
+  setUp(() async {
+    setupFirebaseCoreMocks();
+    await Firebase.initializeApp();
     SharedPreferences.setMockInitialValues({});
     ReminderService.instance.resetForTesting();
   });
@@ -42,16 +48,14 @@ void main() {
     expect(find.text('Coming soon'), findsNothing);
   });
 
-  testWidgets('Sign In reports that cloud backup is coming soon', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('Sign In navigates to LoginScreen', (WidgetTester tester) async {
     await pumpSettings(tester);
 
     await tester.tap(find.widgetWithText(FilledButton, 'Sign In'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('Cloud backup coming soon'), findsOneWidget);
+    expect(find.byType(LoginScreen), findsOneWidget);
   });
 
   testWidgets('Home-Screen Widget shows setup guidance', (
@@ -89,3 +93,4 @@ void main() {
     expect(find.byType(SettingsScreen), findsOneWidget);
   });
 }
+

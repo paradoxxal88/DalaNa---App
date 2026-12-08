@@ -1,7 +1,9 @@
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../screen/home_screen.dart';
+import '../services/firebase_service.dart';
 import '../theme/app_colors.dart';
 import 'signup_screen.dart';
 
@@ -16,8 +18,10 @@ class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
+  FirebaseService? _firebaseService;
 
   bool _obscurePassword = true;
+  bool _isLoading = false;
 
   @override
   void dispose() {
@@ -26,15 +30,102 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  void _signIn() {
-    if (_formKey.currentState!.validate()) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Firebase is not connected yet. Sign In will be available soon!',
-          ),
-        ),
+  Future<void> _signIn() async {
+    if (_isLoading || !_formKey.currentState!.validate()) {
+      return;
+    }
+
+    final firebaseService = _firebaseService;
+    FirebaseService? service = firebaseService;
+    if (service == null) {
+      try {
+        service = FirebaseService();
+        _firebaseService = service;
+      } catch (_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Authentication is currently unavailable. Please try again later.',
+              ),
+            ),
+          );
+        return;
+      }
+    }
+
+    setState(() {
+      _isLoading = true;
+    });
+
+    try {
+      await service.signInWithEmail(
+        email: _emailController.text.trim(),
+        password: _passwordController.text,
       );
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Signed in successfully.')),
+        );
+
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (context) => const HomeScreen()),
+        (route) => false,
+      );
+    } on FirebaseAuthException catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text(_signInErrorMessage(e))),
+        );
+    } catch (_) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Something went wrong. Please try again.'),
+          ),
+        );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  String _signInErrorMessage(FirebaseAuthException e) {
+    switch (e.code) {
+      case 'invalid-email':
+        return 'The email address is not valid.';
+      case 'user-not-found':
+        return 'No account found with this email. Try signing up instead.';
+      case 'wrong-password':
+        return 'Incorrect password. Please try again.';
+      case 'invalid-credential':
+        return 'The email or password is incorrect. Please try again.';
+      case 'user-disabled':
+        return 'This account has been disabled. Please contact support.';
+      case 'too-many-requests':
+        return 'Too many attempts. Please wait a moment and try again.';
+      case 'network-request-failed':
+        return 'Network error. Please check your connection and try again.';
+      case 'operation-not-allowed':
+        return 'Email/password sign-in is not enabled right now.';
+      default:
+        return 'Could not sign in. Please try again.';
     }
   }
 
@@ -198,7 +289,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     height: 55,
 
                     child: ElevatedButton(
-                      onPressed: _signIn,
+                      onPressed: _isLoading ? null : _signIn,
 
                       style: ElevatedButton.styleFrom(
                         backgroundColor: buttonColor,
@@ -209,14 +300,23 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       ),
 
-                      child: const Text(
-                        'Sign In',
-                        style: TextStyle(
-                          fontFamily: 'Roboto',
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+                      child: _isLoading
+                          ? const SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.5,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text(
+                              'Sign In',
+                              style: TextStyle(
+                                fontFamily: 'Roboto',
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                     ),
                   ),
 
