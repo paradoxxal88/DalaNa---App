@@ -1,0 +1,393 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidBackupStatus(status) {
+      return status in ['in_progress', 'completed', 'failed'];
+    }
+
+    function validBackupTransition(oldStatus, newStatus) {
+      return (oldStatus == 'in_progress' && (newStatus == 'completed' || newStatus == 'failed'))
+          || (oldStatus == 'failed' && newStatus == 'in_progress')
+          || (oldStatus == 'in_progress' && newStatus == 'in_progress');
+    }
+
+    function isString(v) { return v is string; }
+    function isInt(v) { return v is int; }
+    function isBool(v) { return v is bool; }
+    function isTimestamp(v) { return v is timestamp; }
+    function isStringOrNull(v) { return v == null || v is string; }
+    function isTimestampOrNull(v) { return v == null || v is timestamp; }
+    function isIntOrNull(v) { return v == null || v is int; }
+
+    function ownsDoc(uid) {
+      return request.resource.data.ownerUid == uid;
+    }
+
+    function unchangedOwner() {
+      return !('ownerUid' in resource.data) || request.resource.data.ownerUid == resource.data.ownerUid;
+    }
+
+    function unchangedStringField(field) {
+      return !(field in resource.data) || request.resource.data[field] == resource.data[field];
+    }
+
+    function unchangedIntField(field) {
+      return !(field in resource.data) || request.resource.data[field] == resource.data[field];
+    }
+
+    function validDateString(v) {
+      return isString(v) && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // Common required fields for copied DalaNa data docs.
+    function validCommonBackupDoc(uid) {
+      return ownsDoc(uid)
+        && request.resource.data.sourceProfile == 'local'
+        && isInt(request.resource.data.sourceLocalId)
+        && request.resource.data.sourceLocalId > 0
+        && isInt(request.resource.data.schemaVersion)
+        && request.resource.data.schemaVersion == 3
+        && isString(request.resource.data.backupId)
+        && request.resource.data.backupId == 'guest_local_copy_v1'
+        && isString(request.resource.data.createdAtLocal)
+        && request.resource.data.createdAtLocal.size() > 0
+        && isString(request.resource.data.updatedAtLocal)
+        && request.resource.data.updatedAtLocal.size() > 0
+        && (isString(request.resource.data.backedUpAt) || isTimestamp(request.resource.data.backedUpAt));
+    }
+
+    function unchangedCommonIdentityFields() {
+      return unchangedOwner()
+        && unchangedStringField('sourceProfile')
+        && unchangedIntField('sourceLocalId')
+        && unchangedIntField('schemaVersion')
+        && unchangedStringField('backupId')
+        && unchangedStringField('createdAtLocal');
+    }
+
+    // Deny-by-default: no access to unapproved paths.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // User-owned DalaNa COPY data. No broad wildcard allow under /users/{uid}.
+    match /users/{uid} {
+
+      match /backups/{backupId} {
+        function validBackupKeys() {
+          return request.resource.data.keys().hasOnly([
+            'ownerUid',
+            'backupId',
+            'sourceProfile',
+            'mode',
+            'status',
+            'schemaVersion',
+            'appVersion',
+            'startedAt',
+            'updatedAt',
+            'completedAt',
+            'selectedCounts',
+            'uploadedCounts',
+            'failedCounts',
+            'totalSelected',
+            'totalUploaded',
+            'totalFailed',
+            'lastErrorCode',
+            'lastErrorMessage'
+          ]);
+        }
+
+        function validBackupShape() {
+          return ownsDoc(uid)
+            && request.resource.data.backupId == backupId
+            && request.resource.data.sourceProfile == 'local'
+            && request.resource.data.mode == 'copy'
+            && isInt(request.resource.data.schemaVersion)
+            && request.resource.data.schemaVersion == 3
+            && isTimestamp(request.resource.data.startedAt)
+            && isTimestamp(request.resource.data.updatedAt)
+            && isTimestampOrNull(request.resource.data.completedAt)
+            && isInt(request.resource.data.totalSelected)
+            && isInt(request.resource.data.totalUploaded)
+            && isInt(request.resource.data.totalFailed)
+            && request.resource.data.totalSelected >= 0
+            && request.resource.data.totalUploaded >= 0
+            && request.resource.data.totalFailed >= 0
+            && request.resource.data.selectedCounts is map
+            && request.resource.data.uploadedCounts is map
+            && request.resource.data.failedCounts is map
+            && isStringOrNull(request.resource.data.lastErrorCode)
+            && isStringOrNull(request.resource.data.lastErrorMessage)
+            && (!('appVersion' in request.resource.data) || isString(request.resource.data.appVersion));
+        }
+
+        allow read: if isOwner(uid);
+
+        allow create: if isOwner(uid)
+          && backupId == 'guest_local_copy_v1'
+          && validBackupKeys()
+          && validBackupShape()
+          && request.resource.data.status == 'in_progress'
+          && request.resource.data.completedAt == null;
+
+        allow update: if isOwner(uid)
+          && backupId == 'guest_local_copy_v1'
+          && validBackupKeys()
+          && validBackupShape()
+          && unchangedOwner()
+          && request.resource.data.backupId == resource.data.backupId
+          && request.resource.data.sourceProfile == resource.data.sourceProfile
+          && request.resource.data.mode == resource.data.mode
+          && request.resource.data.schemaVersion == resource.data.schemaVersion
+          && request.resource.data.startedAt == resource.data.startedAt
+          && isValidBackupStatus(request.resource.data.status)
+          && validBackupTransition(resource.data.status, request.resource.data.status)
+          && (
+            (request.resource.data.status == 'completed'
+              && request.resource.data.completedAt is timestamp
+              && request.resource.data.totalFailed == 0
+              && request.resource.data.totalUploaded == request.resource.data.totalSelected)
+            ||
+            ((request.resource.data.status == 'failed' || request.resource.data.status == 'in_progress')
+              && request.resource.data.completedAt == null)
+          );
+
+        // COPY-only stage: never delete backup metadata.
+        allow delete: if false;
+      }
+
+      match /categories/{categoryDocId} {
+        function validCategoryKeys() {
+          return request.resource.data.keys().hasOnly([
+            'ownerUid', 'sourceProfile', 'sourceLocalId', 'name', 'nameNormalized',
+            'position', 'createdAtLocal', 'updatedAtLocal', 'schemaVersion', 'backupId', 'backedUpAt'
+          ]);
+        }
+
+        function validCategoryShape() {
+          return validCommonBackupDoc(uid)
+            && categoryDocId == 'cat_' + string(request.resource.data.sourceLocalId)
+            && isString(request.resource.data.name)
+            && request.resource.data.name.size() > 0
+            && isString(request.resource.data.nameNormalized)
+            && request.resource.data.nameNormalized.size() > 0
+            && isInt(request.resource.data.position);
+        }
+
+        allow read: if isOwner(uid);
+
+        allow create: if isOwner(uid)
+          && validCategoryKeys()
+          && validCategoryShape();
+
+        allow update: if isOwner(uid)
+          && validCategoryKeys()
+          && validCategoryShape()
+          && unchangedCommonIdentityFields();
+
+        // COPY-only stage: no deletes.
+        allow delete: if false;
+      }
+
+      match /checklists/{checklistDocId} {
+        function validChecklistKeys() {
+          return request.resource.data.keys().hasOnly([
+            'ownerUid', 'sourceProfile', 'sourceLocalId', 'name', 'weekday',
+            'createdAtLocal', 'updatedAtLocal', 'schemaVersion', 'backupId', 'backedUpAt'
+          ]);
+        }
+
+        function validChecklistShape() {
+          return validCommonBackupDoc(uid)
+            && isString(request.resource.data.name)
+            && request.resource.data.name.size() > 0
+            && isInt(request.resource.data.weekday)
+            && request.resource.data.weekday >= 1
+            && request.resource.data.weekday <= 6
+            && checklistDocId == 'weekday_' + string(request.resource.data.weekday);
+        }
+
+        allow read: if isOwner(uid);
+
+        allow create: if isOwner(uid)
+          && validChecklistKeys()
+          && validChecklistShape();
+
+        allow update: if isOwner(uid)
+          && validChecklistKeys()
+          && validChecklistShape()
+          && unchangedCommonIdentityFields()
+          && unchangedIntField('weekday');
+
+        allow delete: if false;
+
+        match /items/{itemDocId} {
+          function validChecklistItemKeys() {
+            return request.resource.data.keys().hasOnly([
+              'ownerUid', 'sourceProfile', 'sourceLocalId', 'sourceChecklistLocalId', 'checklistWeekday',
+              'category', 'name', 'position', 'createdAtLocal', 'updatedAtLocal', 'schemaVersion', 'backupId', 'backedUpAt'
+            ]);
+          }
+
+          function validChecklistItemShape() {
+            return validCommonBackupDoc(uid)
+              && itemDocId == 'item_' + string(request.resource.data.sourceLocalId)
+              && isInt(request.resource.data.sourceChecklistLocalId)
+              && request.resource.data.sourceChecklistLocalId > 0
+              && isInt(request.resource.data.checklistWeekday)
+              && request.resource.data.checklistWeekday >= 1
+              && request.resource.data.checklistWeekday <= 6
+              && checklistDocId == 'weekday_' + string(request.resource.data.checklistWeekday)
+              && isString(request.resource.data.category)
+              && request.resource.data.category.size() > 0
+              && isString(request.resource.data.name)
+              && request.resource.data.name.size() > 0
+              && isInt(request.resource.data.position);
+          }
+
+          allow read: if isOwner(uid);
+
+          allow create: if isOwner(uid)
+            && validChecklistItemKeys()
+            && validChecklistItemShape();
+
+          allow update: if isOwner(uid)
+            && validChecklistItemKeys()
+            && validChecklistItemShape()
+            && unchangedCommonIdentityFields()
+            && request.resource.data.sourceChecklistLocalId == resource.data.sourceChecklistLocalId
+            && request.resource.data.checklistWeekday == resource.data.checklistWeekday;
+
+          allow delete: if false;
+        }
+      }
+
+      match /templates/{templateDocId} {
+        function validTemplateKeys() {
+          return request.resource.data.keys().hasOnly([
+            'ownerUid', 'sourceProfile', 'sourceLocalId', 'name',
+            'createdAtLocal', 'updatedAtLocal', 'schemaVersion', 'backupId', 'backedUpAt'
+          ]);
+        }
+
+        function validTemplateShape() {
+          return validCommonBackupDoc(uid)
+            && templateDocId == 'tpl_' + string(request.resource.data.sourceLocalId)
+            && isString(request.resource.data.name)
+            && request.resource.data.name.size() > 0;
+        }
+
+        allow read: if isOwner(uid);
+
+        allow create: if isOwner(uid)
+          && validTemplateKeys()
+          && validTemplateShape();
+
+        allow update: if isOwner(uid)
+          && validTemplateKeys()
+          && validTemplateShape()
+          && unchangedCommonIdentityFields();
+
+        allow delete: if false;
+
+        match /items/{itemDocId} {
+          function validTemplateItemKeys() {
+            return request.resource.data.keys().hasOnly([
+              'ownerUid', 'sourceProfile', 'sourceLocalId', 'sourceTemplateLocalId',
+              'category', 'name', 'position', 'createdAtLocal', 'updatedAtLocal', 'schemaVersion', 'backupId', 'backedUpAt'
+            ]);
+          }
+
+          function validTemplateItemShape() {
+            return validCommonBackupDoc(uid)
+              && itemDocId == 'titem_' + string(request.resource.data.sourceLocalId)
+              && isInt(request.resource.data.sourceTemplateLocalId)
+              && request.resource.data.sourceTemplateLocalId > 0
+              && templateDocId == 'tpl_' + string(request.resource.data.sourceTemplateLocalId)
+              && isString(request.resource.data.category)
+              && request.resource.data.category.size() > 0
+              && isString(request.resource.data.name)
+              && request.resource.data.name.size() > 0
+              && isInt(request.resource.data.position);
+          }
+
+          allow read: if isOwner(uid);
+
+          allow create: if isOwner(uid)
+            && validTemplateItemKeys()
+            && validTemplateItemShape();
+
+          allow update: if isOwner(uid)
+            && validTemplateItemKeys()
+            && validTemplateItemShape()
+            && unchangedCommonIdentityFields()
+            && request.resource.data.sourceTemplateLocalId == resource.data.sourceTemplateLocalId;
+
+          allow delete: if false;
+        }
+      }
+
+      match /daily_entries/{entryDocId} {
+        function validDailyEntryKeys() {
+          return request.resource.data.keys().hasOnly([
+            'ownerUid', 'sourceProfile', 'sourceLocalId', 'checklistDate', 'sourceItemLocalId',
+            'category', 'name', 'position', 'isCompleted', 'completedAtLocal', 'isDemo',
+            'createdAtLocal', 'updatedAtLocal', 'schemaVersion', 'backupId', 'backedUpAt'
+          ]);
+        }
+
+        function validDailyEntryId() {
+          return validDateString(request.resource.data.checklistDate)
+            && (
+              (request.resource.data.sourceItemLocalId == null
+                && entryDocId == 'day_' + request.resource.data.checklistDate[0:4] + request.resource.data.checklistDate[5:7] + request.resource.data.checklistDate[8:10] + '_local_' + string(request.resource.data.sourceLocalId))
+              ||
+              (isInt(request.resource.data.sourceItemLocalId)
+                && request.resource.data.sourceItemLocalId > 0
+                && entryDocId == 'day_' + request.resource.data.checklistDate[0:4] + request.resource.data.checklistDate[5:7] + request.resource.data.checklistDate[8:10] + '_src_' + string(request.resource.data.sourceItemLocalId))
+            );
+        }
+
+        function validDailyEntryShape() {
+          return validCommonBackupDoc(uid)
+            && validDateString(request.resource.data.checklistDate)
+            && isIntOrNull(request.resource.data.sourceItemLocalId)
+            && isString(request.resource.data.category)
+            && request.resource.data.category.size() > 0
+            && isString(request.resource.data.name)
+            && request.resource.data.name.size() > 0
+            && isInt(request.resource.data.position)
+            && isBool(request.resource.data.isCompleted)
+            && isStringOrNull(request.resource.data.completedAtLocal)
+            && request.resource.data.isDemo == false
+            && validDailyEntryId();
+        }
+
+        allow read: if isOwner(uid);
+
+        allow create: if isOwner(uid)
+          && validDailyEntryKeys()
+          && validDailyEntryShape();
+
+        allow update: if isOwner(uid)
+          && validDailyEntryKeys()
+          && validDailyEntryShape()
+          && unchangedCommonIdentityFields()
+          && request.resource.data.checklistDate == resource.data.checklistDate
+          && request.resource.data.sourceItemLocalId == resource.data.sourceItemLocalId;
+
+        // COPY-only stage: no deletes.
+        allow delete: if false;
+      }
+    }
+  }
+}

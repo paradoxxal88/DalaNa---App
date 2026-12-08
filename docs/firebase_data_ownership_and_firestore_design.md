@@ -300,20 +300,20 @@ Where `YYYYMMDD` is the checklist date with no separators (e.g., `20260412`).
 - Different Firebase accounts are isolated by root path `users/{uid}/...`; identical local IDs in different accounts do not collide.
 - Same local dataset copied to another account cannot collide across accounts because the UID path differs.
 
-### 5.3 Limitations of SQLite autoincrement IDs
+### 5.3 Limitations of SQLite autoincrement IDs (explicit)
 
-- SQLite `INTEGER PRIMARY KEY AUTOINCREMENT` IDs are stable only within the same local database file/history.
-- After app reinstall, DB deletion, DB recreation, or manual restore from a different DB file, the same logical record may receive a different local ID.
+- **SQLite autoincrement IDs are stable only within the same database lineage** (the same `dalana.db` file/history).
+- **Reinstall/database recreation may produce different IDs** for the same logical record (e.g., after uninstall/reinstall, DB deletion, DB recreation, import/restore from another DB file, or reseeding/rebuild scenarios).
+- Existing `cloud_id` fields are present in SQLite/models but are **currently unused**; they remain unused in this design.
+- **No migration or `cloud_id` generation should be implemented in this design step.** (Future-only option: generate/persist UUID `cloud_id` before upload to improve cross-reinstall identity.)
 - Therefore local-ID-based deterministic IDs guarantee idempotency for **the same local DB instance/snapshot lineage**, not universal cross-reinstall identity.
-- Natural-key IDs are used where strong local natural keys exist (`weekday` for checklists; date+source_item_id for most daily entries).
-- For categories/templates/items without natural global keys in the current schema, local ID is the least risky existing stable key. Future enhancement (optional, not now): generate and persist UUID `cloud_id` locally before first upload to improve cross-reinstall stability.
-
+- Natural-key IDs are used where strong local natural keys exist (`weekday` for checklists; `date+source_item_id` for most daily entries). For categories/templates/items without natural global keys in the current schema, local ID is the least risky existing stable key.
 ## 6. Existing-cloud-data detection & backup state
 
 ### 6.1 Authoritative metadata document
 
 - **Path:** `users/{uid}/backups/guest_local_copy_v1`
-- **Purpose:** authoritative gate and progress marker for the initial guest-local COPY.
+- **Purpose:** authoritative gate/progress marker for the initial guest-local COPY. It is required for state tracking and concurrency control, but **it is not the only existing-data signal**.
 - **Doc ID fixed:** `guest_local_copy_v1` (one scope for "copy current local guest dataset to this account" v1).
 
 **Fields (proposed):**
@@ -330,71 +330,91 @@ Where `YYYYMMDD` is the checklist date with no separators (e.g., `20260412`).
 | `startedAt` | timestamp | yes | first start |
 | `updatedAt` | timestamp | yes | last progress update |
 | `completedAt` | timestamp/null | no | set only on completion |
-| `selectedCounts` | map | yes | counts of eligible records selected for copy: `categories`, `checklists`, `checklistItems`, `templates`, `templateItems`, `dailyEntries` (demo excluded) |
-| `uploadedCounts` | map | yes | counts successfully uploaded/confirmed per type |
+| `selectedCounts` | map | yes | eligible records selected: `categories`, `checklists`, `checklistItems`, `templates`, `templateItems`, `dailyEntries` (demo excluded) |
+| `uploadedCounts` | map | yes | successfully committed records per type |
+| `failedCounts` | map | yes | failed/uncommitted records per type for the last attempt (0 on success) |
 | `totalSelected` | int | yes | sum of selected counts |
 | `totalUploaded` | int | yes | sum of uploaded counts |
+| `totalFailed` | int | yes | sum of failed counts |
 | `lastErrorCode` | string/null | no | sanitized error code/category |
 | `lastErrorMessage` | string/null | no | user-safe/debug-limited message (no sensitive data) |
 
-### 6.2 State machine
+### 6.2 Reliable existing-cloud-data detection (do not rely on metadata alone)
 
-- `in_progress`: backup started; not all required records confirmed.
-- `completed`: all required records uploaded successfully and final metadata write succeeded.
-- `failed`: last attempt ended with error; safe to retry only with same idempotent algorithm.
+Before allowing the first COPY, the app must determine whether the account already contains DalaNa cloud data.
 
-**Allowed transitions:**
-- none/missing -> `in_progress` (start first COPY)
-- `in_progress` -> `completed` (all records confirmed)
-- `in_progress` -> `failed` (error/abort)
-- `failed` -> `in_progress` (manual retry)
-- `completed` -> (no transition; blocked)
+**Required checks (in order):**
+1. **Read backup metadata** `users/{uid}/backups/guest_local_copy_v1`.
+2. **Check relevant DalaNa collections for existing data** (lightweight existence queries, e.g. `limit(1)`): `users/{uid}/categories`, `users/{uid}/checklists`, `users/{uid}/templates`, `users/{uid}/daily_entries`.
+3. **Nested checklist/template items coverage:** top-level checklist/template docs are the expected parents for normal backups. Item docs live in nested subcollections (`checklists/{id}/items`, `templates/{id}/items`) and cannot be discovered by a single top-level collection query. Coverage is provided by: (a) checking parent `checklists` and `templates` collections (a normal backup writes parents before/with children), and (b) if metadata exists, requiring consistent selected/uploaded counts. **Limitation:** a highly inconsistent partial state containing only orphaned nested item docs with no parent docs and no metadata is not reliably detectable by client-side collection checks alone; this is handled by fail-closed behavior on any detected inconsistency and by creating metadata before data upload (§6.4/§7). The app must never assume "no data" unless the checks it can perform all return empty and metadata is absent.
+4. **Decision must be fail-closed** when any check errors (permission/network/timeout/unknown), when results are inconsistent, or when existing records are found without backup metadata.
 
-### 6.3 Existing-cloud-data detection rule
-
-Before COPY, read `users/{uid}/backups/guest_local_copy_v1` and also perform a lightweight existence check (defensive) for actual data collections.
-
-Decision table:
+**Decision table:**
 
 | Condition | Result |
 |---|---|
-| Metadata doc missing AND no data docs detected in known backup collections | Account has no DalaNa cloud backup for this scope -> **allow first COPY** |
-| Metadata status `completed` | Existing cloud backup present -> **block COPY** |
-| Metadata status `in_progress` or `failed` | Prior backup incomplete/interrupted -> **do not treat as completed backup**; allow only explicit manual **resume/retry** of same idempotent COPY (not a new merge) |
-| Metadata missing BUT data docs exist (inconsistent/legacy/partial) | Treat as existing cloud data / inconsistent state -> **block automatic COPY** and require safe reconciliation (manual support/developer decision). Do not blindly overwrite. |
-| State check fails (permission/network/unknown) | **Fail closed**; no COPY |
+| Metadata missing AND no docs detected in checked collections (`categories`, `checklists`, `templates`, `daily_entries`) | No known DalaNa cloud data for this scope -> **allow first COPY** (subject to metadata-create concurrency guard) |
+| Metadata status `completed` | Existing cloud backup present -> **block COPY** (not a new initial backup) |
+| Metadata status `in_progress` or `failed` | Prior backup incomplete/interrupted -> **do not treat as completed**; allow only explicit manual **resume/retry** of the same idempotent COPY |
+| Metadata missing BUT any existing records found in checked collections | Existing/inconsistent cloud data without metadata -> **fail closed and block initial COPY**. Do not merge, do not overwrite, do not silently repair. |
+| Metadata exists but collection presence/counts are inconsistent with completed state | Inconsistent state -> **fail closed/block automatic COPY**; require explicit retry only when safe (in_progress/failed) or manual reconciliation |
+| Any detection/read fails (permission/network/unknown) | **Fail closed**; no COPY |
 
-This satisfies: existing cloud data blocks automatic guest-data COPY; no-cloud-data account may receive first COPY; partial/interrupted backup is not mistaken for completed backup.
+**No silent overwrite/merge:** the app must not create/overwrite business data docs when existing cloud data is detected or state is uncertain.
 
-### 6.4 Retry behavior
+### 6.3 Backup state transitions (explicit)
 
-- Retry is manual and uses the same `backupId` (`guest_local_copy_v1`) and same deterministic doc IDs.
-- Retry re-reads local snapshot and re-writes deterministic docs (idempotent set/merge). Already-uploaded docs are overwritten with equivalent data, not duplicated.
-- Completion is marked only when selected counts == uploaded counts and final metadata commit succeeds.
-- If counts cannot be proven, keep status `failed`/`in_progress` (not `completed`).
+**Allowed transitions:**
+- `missing -> in_progress` (initial backup start; metadata created first)
+- `in_progress -> completed` (only after all required records are successfully committed)
+- `in_progress -> failed` (error/abort/cancel/timeout/partial failure)
+- `failed -> in_progress` (explicit manual retry of same backup)
+- `completed -> (none)` (terminal for this scope)
 
+**Disallowed:** `missing -> completed`, `failed -> completed` without passing through `in_progress` retry flow, `completed -> in_progress/failed`, any transition that treats completed as a new initial backup.
+
+**Clarifications:**
+- **Metadata must be created before uploading data.** The first write is the backup metadata doc in `in_progress` (via transaction/concurrency guard below). No category/checklist/template/daily data doc may be uploaded before metadata exists.
+- **An interrupted upload must never be marked `completed`.** If the app crashes, loses network, times out, or cannot prove all selected records were committed, status remains `in_progress` or is set to `failed`.
+- **Retry must reuse the same backup ID and deterministic document IDs.** Resume/retry uses `guest_local_copy_v1` and the same deterministic doc IDs from §5.
+- **A completed backup must not be treated as a new initial backup.** It blocks initial COPY.
+- **Progress counters must distinguish selected, successfully committed, and failed records.** `selectedCounts/totalSelected` = eligible local records chosen from snapshot. `uploadedCounts/totalUploaded` = records confirmed committed by successful batch commits. `failedCounts/totalFailed` = records not confirmed committed in the last attempt (or batch failure count mapped to affected records). `completed` is allowed only when `totalUploaded == totalSelected` and `totalFailed == 0`.
+
+### 6.4 Concurrency guard (prevent two devices starting same initial COPY)
+
+Client-side checks alone have a race window (two devices can both observe "no data"). The backup metadata document prevents concurrent initial starts:
+
+- Use a **Firestore transaction** to create/start `users/{uid}/backups/guest_local_copy_v1`.
+- Transaction rule: read metadata doc; if missing, create as `in_progress` with selected counts initialized and uploaded/failed zeroed. If present with `failed`, allow transition to `in_progress` for explicit retry. If present with `in_progress`, reject new start (another device/run is active or previous run was interrupted; user may retry only after stale-state handling policy marks failed or explicit resume is confirmed). If `completed`, reject.
+- Because the transaction is atomic on that doc, only one client can win the initial create/start transition.
+- Optionally include a `leaseOwner`/`attemptId`/`leaseExpiresAt` (proposed metadata field) for stale `in_progress` recovery; if added, only the lease owner may mark completed, and expired leases may be resumed by a new explicit retry transaction. (Proposed addition, not in SQLite.)
+
+**Client-side collection check limitations:** client queries are permission-scoped, limited to visible collections, and not atomic across multiple collections/subcollections. They cannot prove absence of orphaned nested items in every case, and they race with concurrent writers. Therefore collection checks are a defensive precondition, but the metadata transaction is the concurrency control gate, and all uncertainty fails closed.
 ## 7. Manual COPY backup algorithm (proposed)
 
 1. **Verify authenticated Firebase user.** Require current Firebase user with UID; if absent, abort.
 2. **Confirm explicit user action.** Manual button/tap + confirmation dialog in UI (future implementation). No auto-run on sign-in/startup.
-3. **Check cloud account state.** Read `users/{uid}/backups/guest_local_copy_v1` and apply §6.3 decision table. Fail closed on uncertainty.
-4. **Read consistent local snapshot.** Read all eligible local records from SQLite in one logical snapshot (transaction/read batch). Collect: categories, checklists, checklist_items, templates, template_items, daily_checklist_entries where `is_demo == 0`. Record selected counts.
+3. **Check cloud account state.** Read `users/{uid}/backups/guest_local_copy_v1` **and** perform defensive existence checks on relevant DalaNa collections (`categories`, `checklists`, `templates`, `daily_entries`; nested item coverage per §6.2). Apply §6.2 decision table. Fail closed on uncertainty/inconsistency.
+4. **Read consistent local snapshot.** Read all eligible local records from SQLite in one logical snapshot (transaction/read batch). Collect: categories, checklists, checklist_items, templates, template_items, daily_checklist_entries where `is_demo == 0`. Record `selectedCounts`/`totalSelected`.
 5. **Exclude demo history.** Filter out any `daily_checklist_entries.is_demo == 1` rows. Do not upload reminder settings.
 6. **Map local records to deterministic document IDs.** Build full write plan (doc path + payload) before/while uploading. Validate parent references (checklist/template IDs exist for items).
-7. **Upload in safe batches.** Use Firestore batched writes/transactions in chunks <= 450 operations (safety margin under Firestore 500 writes/request limit). Recommended order: metadata(`in_progress`) -> categories -> checklists -> checklist items -> templates -> template items -> daily entries -> metadata(`completed`). Use `set()` with deterministic IDs.
-8. **Track progress and failures.** Update `uploadedCounts`/`updatedAt` after successful batch commits (or track locally in memory and persist final state). On failure, write `status='failed'` with sanitized error when possible.
-9. **Mark backup complete only after all required records succeed.** Set `status='completed'`, `completedAt`, final counts only when every selected record has been written/confirmed.
-10. **Preserve all SQLite data.** No local deletes/updates/migrations. Local guest dataset remains usable offline regardless of backup outcome.
+7. **Create/update backup metadata before uploading data (required).** Use a Firestore transaction to create or transition `users/{uid}/backups/guest_local_copy_v1` to `in_progress` per §6.3/§6.4. Only after this succeeds may data docs be uploaded.
+8. **Upload in safe batches.** Use Firestore batched writes in chunks <= 450 operations (safety margin under Firestore 500 writes/request limit). Recommended order: categories -> checklists -> checklist items -> templates -> template items -> daily entries -> final metadata(`completed`). Use `set()` with deterministic IDs.
+9. **Track progress and failures.** After each successful batch commit, update `uploadedCounts`/`totalUploaded` (and `updatedAt`) in metadata. On failure, record `failedCounts`/`totalFailed`, sanitized error, and set status to `failed` when possible. Never mark completed on partial/uncertain outcome.
+10. **Mark backup complete only after all required records succeed.** Set `status='completed'`, `completedAt`, final counts only when every selected record has been committed and `totalUploaded == totalSelected && totalFailed == 0`.
+11. **Preserve all SQLite data.** No local deletes/updates/migrations. Local guest dataset remains usable offline regardless of backup outcome.
 
 ### 7.1 Partial failures / resume
 
 - Firestore batch commits are atomic per batch. A failure may leave some previous batches committed and current batch uncommitted.
 - Because IDs are deterministic, resuming replays the same writes safely.
 - Do not mark `completed` unless all selected records were committed.
-- If app crashes mid-backup, metadata remains `in_progress`; next manual attempt detects incomplete state and resumes/retries idempotently.
+- If app crashes mid-backup, metadata remains `in_progress` (or `failed` if failure was recorded); next manual attempt detects incomplete state and resumes/retries idempotently using the same backup ID and deterministic IDs.
 - For large datasets, batches should be bounded and ordered; daily entries may require multiple batches.
-
+- A completed backup is terminal for this scope and must not be restarted as a new initial COPY.
 ## 8. Security Rules design (proposed, not deployed)
+
+### 8.1 Rules proposal (COPY-only stage)
 
 ```rules
 rules_version = '2';
@@ -409,9 +429,39 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    // Optional schema guards for COPY (proposed)
     function isValidBackupStatus(status) {
       return status in ['in_progress', 'completed', 'failed'];
+    }
+
+    function validBackupTransition(oldStatus, newStatus) {
+      return (oldStatus == 'in_progress' && (newStatus == 'completed' || newStatus == 'failed'))
+          || (oldStatus == 'failed' && newStatus == 'in_progress')
+          || (oldStatus == 'in_progress' && newStatus == 'in_progress');
+    }
+
+    function isString(v) { return v is string; }
+    function isInt(v) { return v is int; }
+    function isBool(v) { return v is bool; }
+    function isTimestamp(v) { return v is timestamp; }
+    function isStringOrNull(v) { return v == null || v is string; }
+
+    function ownsDoc(uid) {
+      return request.resource.data.ownerUid == uid;
+    }
+
+    function unchangedOwner() {
+      return !('ownerUid' in resource.data) || request.resource.data.ownerUid == resource.data.ownerUid;
+    }
+
+    function validCommonBackupDoc(uid) {
+      return ownsDoc(uid)
+        && request.resource.data.sourceProfile == 'local'
+        && isInt(request.resource.data.sourceLocalId)
+        && isInt(request.resource.data.schemaVersion)
+        && isString(request.resource.data.backupId)
+        && isString(request.resource.data.createdAtLocal)
+        && isString(request.resource.data.updatedAtLocal)
+        && (isString(request.resource.data.backedUpAt) || isTimestamp(request.resource.data.backedUpAt));
     }
 
     match /users/{uid} {
@@ -419,53 +469,150 @@ service cloud.firestore {
 
       match /backups/{backupId} {
         allow read: if isOwner(uid);
-        allow create, update: if isOwner(uid)
-          && request.resource.data.ownerUid == uid
+
+        allow create: if isOwner(uid)
+          && backupId == 'guest_local_copy_v1'
+          && ownsDoc(uid)
           && request.resource.data.backupId == backupId
-          && isValidBackupStatus(request.resource.data.status);
-        allow delete: if false; // keep audit/guard metadata
+          && request.resource.data.sourceProfile == 'local'
+          && request.resource.data.mode == 'copy'
+          && request.resource.data.status == 'in_progress'
+          && isInt(request.resource.data.schemaVersion)
+          && isInt(request.resource.data.totalSelected)
+          && isInt(request.resource.data.totalUploaded)
+          && isInt(request.resource.data.totalFailed)
+          && request.resource.data.selectedCounts is map
+          && request.resource.data.uploadedCounts is map
+          && request.resource.data.failedCounts is map;
+
+        allow update: if isOwner(uid)
+          && backupId == 'guest_local_copy_v1'
+          && ownsDoc(uid)
+          && unchangedOwner()
+          && request.resource.data.backupId == resource.data.backupId
+          && request.resource.data.sourceProfile == resource.data.sourceProfile
+          && request.resource.data.mode == resource.data.mode
+          && request.resource.data.schemaVersion == resource.data.schemaVersion
+          && isValidBackupStatus(request.resource.data.status)
+          && validBackupTransition(resource.data.status, request.resource.data.status)
+          && isInt(request.resource.data.totalSelected)
+          && isInt(request.resource.data.totalUploaded)
+          && isInt(request.resource.data.totalFailed)
+          && request.resource.data.selectedCounts is map
+          && request.resource.data.uploadedCounts is map
+          && request.resource.data.failedCounts is map;
+
+        allow delete: if false; // COPY-only stage: no backup metadata deletion
       }
 
       match /categories/{categoryDocId} {
         allow read: if isOwner(uid);
-        allow create, update: if isOwner(uid)
-          && request.resource.data.ownerUid == uid;
-        allow delete: if false; // COPY design does not need delete
+        allow create: if isOwner(uid)
+          && validCommonBackupDoc(uid)
+          && isString(request.resource.data.name)
+          && isString(request.resource.data.nameNormalized)
+          && isInt(request.resource.data.position);
+        allow update: if isOwner(uid)
+          && validCommonBackupDoc(uid)
+          && unchangedOwner()
+          && request.resource.data.sourceLocalId == resource.data.sourceLocalId
+          && request.resource.data.sourceProfile == resource.data.sourceProfile
+          && isString(request.resource.data.name)
+          && isString(request.resource.data.nameNormalized)
+          && isInt(request.resource.data.position);
+        allow delete: if false; // COPY-only stage
       }
 
       match /checklists/{checklistDocId} {
         allow read: if isOwner(uid);
-        allow create, update: if isOwner(uid)
-          && request.resource.data.ownerUid == uid;
+        allow create: if isOwner(uid)
+          && validCommonBackupDoc(uid)
+          && isString(request.resource.data.name)
+          && isInt(request.resource.data.weekday);
+        allow update: if isOwner(uid)
+          && validCommonBackupDoc(uid)
+          && unchangedOwner()
+          && request.resource.data.sourceLocalId == resource.data.sourceLocalId
+          && request.resource.data.sourceProfile == resource.data.sourceProfile
+          && isString(request.resource.data.name)
+          && isInt(request.resource.data.weekday);
         allow delete: if false;
 
         match /items/{itemDocId} {
           allow read: if isOwner(uid);
-          allow create, update: if isOwner(uid)
-            && request.resource.data.ownerUid == uid;
+          allow create: if isOwner(uid)
+            && validCommonBackupDoc(uid)
+            && isInt(request.resource.data.sourceChecklistLocalId)
+            && isInt(request.resource.data.checklistWeekday)
+            && isString(request.resource.data.category)
+            && isString(request.resource.data.name)
+            && isInt(request.resource.data.position);
+          allow update: if isOwner(uid)
+            && validCommonBackupDoc(uid)
+            && unchangedOwner()
+            && request.resource.data.sourceLocalId == resource.data.sourceLocalId
+            && request.resource.data.sourceProfile == resource.data.sourceProfile
+            && request.resource.data.sourceChecklistLocalId == resource.data.sourceChecklistLocalId
+            && isString(request.resource.data.category)
+            && isString(request.resource.data.name)
+            && isInt(request.resource.data.position);
           allow delete: if false;
         }
       }
 
       match /templates/{templateDocId} {
         allow read: if isOwner(uid);
-        allow create, update: if isOwner(uid)
-          && request.resource.data.ownerUid == uid;
+        allow create: if isOwner(uid)
+          && validCommonBackupDoc(uid)
+          && isString(request.resource.data.name);
+        allow update: if isOwner(uid)
+          && validCommonBackupDoc(uid)
+          && unchangedOwner()
+          && request.resource.data.sourceLocalId == resource.data.sourceLocalId
+          && request.resource.data.sourceProfile == resource.data.sourceProfile
+          && isString(request.resource.data.name);
         allow delete: if false;
 
         match /items/{itemDocId} {
           allow read: if isOwner(uid);
-          allow create, update: if isOwner(uid)
-            && request.resource.data.ownerUid == uid;
+          allow create: if isOwner(uid)
+            && validCommonBackupDoc(uid)
+            && isInt(request.resource.data.sourceTemplateLocalId)
+            && isString(request.resource.data.category)
+            && isString(request.resource.data.name)
+            && isInt(request.resource.data.position);
+          allow update: if isOwner(uid)
+            && validCommonBackupDoc(uid)
+            && unchangedOwner()
+            && request.resource.data.sourceLocalId == resource.data.sourceLocalId
+            && request.resource.data.sourceProfile == resource.data.sourceProfile
+            && request.resource.data.sourceTemplateLocalId == resource.data.sourceTemplateLocalId
+            && isString(request.resource.data.category)
+            && isString(request.resource.data.name)
+            && isInt(request.resource.data.position);
           allow delete: if false;
         }
       }
 
       match /daily_entries/{entryDocId} {
         allow read: if isOwner(uid);
-        allow create, update: if isOwner(uid)
-          && request.resource.data.ownerUid == uid
-          && request.resource.data.isDemo == false;
+        allow create: if isOwner(uid)
+          && validCommonBackupDoc(uid)
+          && isString(request.resource.data.checklistDate)
+          && (request.resource.data.sourceItemLocalId == null || isInt(request.resource.data.sourceItemLocalId))
+          && isString(request.resource.data.category)
+          && isString(request.resource.data.name)
+          && isInt(request.resource.data.position)
+          && isBool(request.resource.data.isCompleted)
+          && isStringOrNull(request.resource.data.completedAtLocal)
+          && request.resource.data.isDemo == false; // demo exclusion
+        allow update: if isOwner(uid)
+          && validCommonBackupDoc(uid)
+          && unchangedOwner()
+          && request.resource.data.sourceLocalId == resource.data.sourceLocalId
+          && request.resource.data.sourceProfile == resource.data.sourceProfile
+          && request.resource.data.isDemo == false
+          && isBool(request.resource.data.isCompleted);
         allow delete: if false;
       }
     }
@@ -478,16 +625,33 @@ service cloud.firestore {
 }
 ```
 
-### 8.1 Rule intent
+### 8.2 What rules can enforce vs. what the app must enforce
 
-- Authentication required for all user data.
-- Access restricted to `request.auth.uid == uid` path owner.
-- No cross-user reads/writes.
+**Rules can enforce (server-side):**
+- Authentication and UID path ownership (`request.auth.uid == uid`).
+- `ownerUid` must match path UID on create/update; ownership metadata cannot be changed on update (`unchangedOwner()`).
+- Required fields/types for known doc shapes (basic validation shown above).
+- Valid backup status enum and allowed status transitions for backup metadata updates.
+- Deletion denied for backup records and user data during COPY-only stage.
+- Daily history demo exclusion (`isDemo == false`).
 - No public reads/writes.
-- Backup metadata protected under same owner path; delete denied.
-- Daily entry writes reject demo rows (`isDemo == false`).
 
-### 8.2 Rule testing before implementation (proposed)
+**Rules cannot fully enforce (application responsibility):**
+- That "existing cloud data" was exhaustively searched across collections/subcollections before a first COPY (rules cannot query collections; client performs detection per §6.2).
+- That `totalSelected/totalUploaded/totalFailed` are mathematically truthful to the local snapshot (rules can require types/presence, not cross-document/global counting truth).
+- That a partial upload is never marked completed (rules allow `in_progress -> completed` transition shape; app must only perform it after all commits succeed).
+- That deterministic IDs map to the intended local records (rules can partially validate fields, not local DB lineage).
+- That nested item parent exists for every uploaded item unless rules add `get()`/`exists()` checks (see 8.3 access limits).
+- Stale-lease recovery policy decisions (if `leaseOwner/attemptId/leaseExpiresAt` is added later).
+
+### 8.3 Firestore Rules access-call limits and rule structure
+
+- Firestore Security Rules have limits for document access calls (`get()`/`exists()`): max **10** per single-document request, **20** per multi-document/batched-write request (current Firestore limits; verify before implementation). Each call also counts toward request latency/cost.
+- The proposed structure **avoids `get()`/`exists()` entirely** for normal create/update checks by using path ownership (`uid`), document-local field validation, and status-transition checks on the same backup metadata doc. This keeps access-call usage at **0** for standard operations and safely below batch limits.
+- If future rules add parent-existence checks (e.g., checklist item requires checklist doc), keep them minimal: at most 1 `exists()` per item write, and ensure batched writes remain under 20 access calls total. Do not add multi-hop existence checks in COPY-only stage.
+- App-side detection uses normal reads/queries (not rules `get()` calls) and is subject to client permissions and fail-closed behavior.
+
+### 8.4 Rule testing before implementation (proposed)
 
 - Use Firebase Emulator Suite (Firestore emulator + Auth emulator) only; no production deploy.
 - Test cases:
@@ -495,22 +659,25 @@ service cloud.firestore {
   - authenticated user A can read/write own `users/A/...` docs.
   - authenticated user A denied reading/writing `users/B/...`.
   - create/update denied when `ownerUid` does not match `uid`.
+  - update denied when client attempts to change `ownerUid`, `sourceProfile`, `sourceLocalId`, or backup identity fields.
   - daily entry with `isDemo == true` write denied.
   - backup metadata status outside allowed enum denied.
-  - delete denied for backup/data docs.
+  - disallowed backup transitions denied (e.g., `missing -> completed`, `failed -> completed`, `completed -> in_progress`); allowed transitions accepted.
+  - delete denied for backup metadata and all COPY data docs.
+  - batch write with validated docs succeeds and remains within access-call limits (no `get()`/`exists()` in baseline rules).
 - Run rules unit tests in CI/local before any real Firestore enablement.
-
 ## 9. Technical risks and unresolved questions
 
-1. **Local ID stability after reinstall (risk):** autoincrement IDs can change after DB recreation/reinstall. Deterministic IDs based on local IDs are idempotent for the same DB instance but not globally stable across reinstalls. Future mitigation: persist UUID `cloud_id` (existing unused column) before backup.
+1. **Local ID stability after reinstall (risk):** autoincrement IDs are stable only within the same DB lineage; reinstall/DB recreation may produce different IDs. Deterministic IDs based on local IDs are idempotent for the same DB instance but not globally stable across reinstalls. Existing `cloud_id` fields are unused; no migration/`cloud_id` generation in this design step.
 2. **Guest-session ambiguity is currently implemented opposite to approved decision (known current behavior):** code currently keeps Firebase session when guest is chosen. Approved decision requires sign-out before entering Guest Mode; this is a future implementation change (not done now).
 3. **No local backup-state table (by constraint):** authoritative state is in Firestore metadata. Offline/failed reads mean fail-closed.
-4. **Null `source_item_id` daily entries:** rare but schema allows; local uniqueness is only guaranteed for non-null source_item_id. Fallback doc ID uses local row id (`day_{date}_local_{id}`).
-5. **Category identity is name-based in local data:** items store category text, not FK. Backup preserves denormalized text to match current behavior.
-6. **Large history volume:** many daily entries may exceed one batch; chunking and progress tracking are required.
-7. **Existing-cloud-data but missing metadata (inconsistent state):** defensive check should block auto-copy; may require admin/dev reconciliation tool later.
-8. **Clock/timestamp format:** local timestamps are ISO-8601 UTC strings; keep as strings in cloud for fidelity (plus Firestore `backedUpAt` timestamp).
-9. **Security Rules scope:** rules above are design-only; field-level validation can be tightened further during implementation (e.g., weekday range, required keys, schemaVersion == 3).
+4. **Client-side existing-data detection limits:** metadata is not the only signal, but collection checks are not atomic across collections/subcollections and cannot reliably detect every orphaned-nested-item inconsistency. Rules cannot query collections. Detection therefore fails closed; metadata transaction is the concurrency gate.
+5. **Null `source_item_id` daily entries:** rare but schema allows; local uniqueness is only guaranteed for non-null source_item_id. Fallback doc ID uses local row id (`day_{YYYYMMDD}_local_{id}`).
+6. **Category identity is name-based in local data:** items store category text, not FK. Backup preserves denormalized text to match current behavior.
+7. **Large history volume:** many daily entries may exceed one batch; chunking and progress tracking are required.
+8. **Existing-cloud-data but missing metadata (inconsistent state):** defensive check blocks initial COPY; may require admin/dev reconciliation tool later.
+9. **Security Rules scope/access limits:** rules are design-only and avoid `get()`/`exists()` (0 access calls) to stay under Firestore access-call limits (10 per single-doc request, 20 per multi-doc/batch request; verify before implementation). Rules enforce auth/ownership/shape/status transitions/demo exclusion/delete denial, but app must enforce truthful counts, exhaustive pre-copy detection, and "never mark completed on partial/uncertain upload".
+10. **Clock/timestamp format:** local timestamps are ISO-8601 UTC strings; keep as strings in cloud for fidelity (plus Firestore `backedUpAt` timestamp).
 
 ## 10. Confirmation
 
