@@ -44,6 +44,10 @@ class ReminderService {
   ReminderSettings? _cachedSettings;
   Future<void>? _reconciling;
 
+  /// Optional hook invoked after reminder settings are saved successfully.
+  /// Used by the widget layer to refresh cached data/schedules.
+  Future<void> Function()? onSettingsChanged;
+
   @visibleForTesting
   void configureForTesting({
     NotificationService? notificationService,
@@ -68,6 +72,8 @@ class ReminderService {
     _itemsForWeekday = null;
     _isCompleteForDate = null;
     _cachedSettings = null;
+    _reconciling = null;
+    onSettingsChanged = null;
     _reconciling = null;
   }
 
@@ -97,6 +103,18 @@ class ReminderService {
     await prefs.setString(prefsKey, settings.encode());
     _cachedSettings = settings;
     await reconcile();
+    await _notifySettingsChanged();
+  }
+
+  Future<void> _notifySettingsChanged() async {
+    final hook = onSettingsChanged;
+    if (hook == null) return;
+    try {
+      await hook();
+    } catch (e, st) {
+      debugPrint('ReminderService: settings-changed hook failed: $e');
+      debugPrintStack(stackTrace: st);
+    }
   }
 
   Future<void> init() async {

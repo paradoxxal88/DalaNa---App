@@ -5,7 +5,9 @@ import 'package:home_widget/home_widget.dart';
 
 import '../models/checklist.dart';
 import '../models/model_utils.dart';
+import '../models/reminder_settings.dart';
 import 'checklist_service.dart';
+import 'reminder_service.dart';
 
 /// Builds and caches the checklist projection consumed by the Android widget.
 ///
@@ -19,6 +21,7 @@ class WidgetDataService {
   static const int schemaVersion = 1;
   static const int forecastDays = 8;
   static const String widgetDataKey = 'dalana_widget_data';
+  static const String transitionDateKey = 'dalana_widget_transition_date';
   static const String androidWidgetProviderName = 'DalanaWidgetProvider';
 
   static const List<String> _weekdayLabels = [
@@ -33,6 +36,9 @@ class WidgetDataService {
 
   Future<DayChecklist> Function(DateTime date) _loadChecklist =
       ChecklistService.instance.getDayChecklistForDisplay;
+  Future<ReminderSettings> Function() _loadReminderSettings =
+      ReminderService.instance.getSettings;
+  Future<String?> Function(String key) _readWidgetData = _readFromHomeWidget;
   Future<bool?> Function(String key, String json) _saveWidgetData =
       _saveToHomeWidget;
   Future<bool?> Function() _updateWidget = _updateHomeWidget;
@@ -45,12 +51,16 @@ class WidgetDataService {
   @visibleForTesting
   void configureForTesting({
     Future<DayChecklist> Function(DateTime date)? checklistLoader,
+    Future<ReminderSettings> Function()? reminderSettingsLoader,
+    Future<String?> Function(String key)? readWidgetData,
     Future<bool?> Function(String key, String json)? saveWidgetData,
     Future<bool?> Function()? updateWidget,
     Future<bool?> Function(List<DateTime> times)? scheduleUpdates,
     DateTime Function()? now,
   }) {
     _loadChecklist = checklistLoader ?? _loadChecklist;
+    _loadReminderSettings = reminderSettingsLoader ?? _loadReminderSettings;
+    _readWidgetData = readWidgetData ?? _readWidgetData;
     _saveWidgetData = saveWidgetData ?? _saveWidgetData;
     _updateWidget = updateWidget ?? _updateWidget;
     _scheduleUpdates = scheduleUpdates ?? _scheduleUpdates;
@@ -60,6 +70,8 @@ class WidgetDataService {
   @visibleForTesting
   void resetForTesting() {
     _loadChecklist = ChecklistService.instance.getDayChecklistForDisplay;
+    _loadReminderSettings = ReminderService.instance.getSettings;
+    _readWidgetData = _readFromHomeWidget;
     _saveWidgetData = _saveToHomeWidget;
     _updateWidget = _updateHomeWidget;
     _scheduleUpdates = _scheduleHomeWidgetUpdates;
@@ -68,13 +80,18 @@ class WidgetDataService {
     _rerunRequested = false;
   }
 
-  /// Builds widget data for tomorrow and the following seven local days.
+  /// Builds widget data for today and the following seven local days.
+  ///
+  /// Includes the configured night-before time and a Dart-computed
+  /// `selectedDate` so the native widget can switch between today and tomorrow
+  /// without duplicating checklist business logic.
   Future<Map<String, Object?>> buildPayload({DateTime? referenceDate}) async {
     final now = _now();
     final baseDate = dateOnly(referenceDate ?? now);
+    final settings = await _loadReminderSettingsSafe();
     final dates = <Map<String, Object?>>[];
 
-    for (var offset = 1; offset <= forecastDays; offset++) {
+    for (var offset = 0; offset < forecastDays; offset++) {
       // Calendar arithmetic keeps each entry on the requested local date
       // across daylight-saving transitions.
       final date = DateTime(
@@ -86,9 +103,41 @@ class WidgetDataService {
       dates.add(_serializeDay(date, checklist));
     }
 
+    final todayKey = dateOnlyString(baseDate);
+    final storedTransitionDate = await _readTransitionDateSafe();
+    final nightBefore = DateTime(
+      baseDate.year,
+      baseDate.month,
+      baseDate.day,
+      settings.nightBeforeTime.hour,
+      settings.nightBeforeTime.minute,
+    );
+    final transitionReachedByTime = !now.isBefore(nightBefore);
+    final transitionActiveForToday =
+        storedTransitionDate == todayKey || transitionReachedByTime;
+
+    final selectedDate = _computeSelectedDate(
+      now: now,
+      baseDate: baseDate,
+      nightBeforeTime: settings.nightBeforeTime,
+      dates: dates,
+      transitionActiveForToday: transitionActiveForToday,
+    );
+
+    // Persist marker when the transition is actually reached by time so a later
+    // settings change (moving night-before later) cannot reverse it for this date.
+    if (transitionReachedByTime && storedTransitionDate != todayKey) {
+      await _saveTransitionDateSafe(todayKey);
+    }
+
     return {
       'schemaVersion': schemaVersion,
       'generatedAt': now.toUtc().toIso8601String(),
+      'nightBeforeTime': {
+        'hour': settings.nightBeforeTime.hour,
+        'minute': settings.nightBeforeTime.minute,
+      },
+      'selectedDate': dateOnlyString(selectedDate),
       'dates': dates,
     };
   }
@@ -163,16 +212,120 @@ class WidgetDataService {
 
   Future<void> _scheduleMidnightRefresh({DateTime? referenceDate}) async {
     try {
-      final base = dateOnly(referenceDate ?? _now());
+      final now = _now();
+      final base = dateOnly(referenceDate ?? now);
+      final settings = await _loadReminderSettingsSafe();
       final nextMidnight = DateTime(base.year, base.month, base.day + 1);
-      final scheduled = await _scheduleUpdates([nextMidnight]);
+      final todayNightBefore = DateTime(
+        base.year,
+        base.month,
+        base.day,
+        settings.nightBeforeTime.hour,
+        settings.nightBeforeTime.minute,
+      );
+      final nextNightBefore = todayNightBefore.isAfter(now)
+          ? todayNightBefore
+          : DateTime(
+              base.year,
+              base.month,
+              base.day + 1,
+              settings.nightBeforeTime.hour,
+              settings.nightBeforeTime.minute,
+            );
+
+      final times = <DateTime>[nextMidnight];
+      if (!times.any((t) => t.isAtSameMomentAs(nextNightBefore))) {
+        times.add(nextNightBefore);
+      }
+
+      final scheduled = await _scheduleUpdates(times);
       if (scheduled == false) {
-        debugPrint('WidgetDataService: midnight widget refresh was not scheduled.');
+        debugPrint('WidgetDataService: widget refresh schedule was not acknowledged.');
       }
     } catch (error, stackTrace) {
-      debugPrint('WidgetDataService: failed to schedule midnight refresh: $error');
+      debugPrint('WidgetDataService: failed to schedule widget refresh: $error');
       debugPrintStack(stackTrace: stackTrace);
     }
+  }
+
+  Future<ReminderSettings> _loadReminderSettingsSafe() async {
+    try {
+      return await _loadReminderSettings();
+    } catch (error, stackTrace) {
+      debugPrint('WidgetDataService: failed to load reminder settings: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      return const ReminderSettings();
+    }
+  }
+
+  Future<String?> _readTransitionDateSafe() async {
+    try {
+      return await _readWidgetData(transitionDateKey);
+    } catch (error, stackTrace) {
+      debugPrint('WidgetDataService: failed to read transition marker: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      return null;
+    }
+  }
+
+  Future<void> _saveTransitionDateSafe(String date) async {
+    try {
+      await _saveWidgetData(transitionDateKey, date);
+    } catch (error, stackTrace) {
+      debugPrint('WidgetDataService: failed to save transition marker: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+  }
+
+  DateTime _computeSelectedDate({
+    required DateTime now,
+    required DateTime baseDate,
+    required ReminderTime nightBeforeTime,
+    required List<Map<String, Object?>> dates,
+    required bool transitionActiveForToday,
+  }) {
+    final today = dateOnly(baseDate);
+    final tomorrow = DateTime(today.year, today.month, today.day + 1);
+
+    // Sunday displays Monday's checklist.
+    if (today.weekday == DateTime.sunday) {
+      return tomorrow;
+    }
+
+    // Once the night-before transition has occurred for this local date, keep
+    // showing tomorrow for the rest of that date (even if settings change later).
+    if (transitionActiveForToday) {
+      return tomorrow;
+    }
+
+    final nightBefore = DateTime(
+      today.year,
+      today.month,
+      today.day,
+      nightBeforeTime.hour,
+      nightBeforeTime.minute,
+    );
+
+    // At/after configured night-before time, show tomorrow for the rest of the day.
+    if (!now.isBefore(nightBefore)) {
+      return tomorrow;
+    }
+
+    // Before night-before time: show today only when it has unchecked items.
+    final todayKey = dateOnlyString(today);
+    final todayEntry = dates.cast<Map<String, Object?>?>().firstWhere(
+          (entry) => entry?['date'] == todayKey,
+          orElse: () => null,
+        );
+    final remainingCount = (todayEntry?['remainingCount'] as num?)?.toInt() ?? 0;
+    final hasChecklist = todayEntry?['hasChecklist'] == true;
+
+    if (hasChecklist && remainingCount > 0) {
+      return today;
+    }
+
+    // Completed, empty, or missing today checklist -> show tomorrow.
+    return tomorrow;
   }
 
   Map<String, Object?> _serializeDay(DateTime date, DayChecklist checklist) {
@@ -198,6 +351,10 @@ class WidgetDataService {
           )
           .toList(),
     };
+  }
+
+  static Future<String?> _readFromHomeWidget(String key) {
+    return HomeWidget.getWidgetData<String>(key);
   }
 
   static Future<bool?> _saveToHomeWidget(String key, String json) {

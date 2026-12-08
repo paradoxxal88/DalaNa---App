@@ -57,6 +57,7 @@ void _registerWidgetRefreshHooks() {
   ChecklistService.instance.setMutationListener(refresh);
   TemplateService.instance.setMutationListener(refresh);
   CategoryService.instance.setMutationListener(refresh);
+  ReminderService.instance.onSettingsChanged = refresh;
 }
 
 Future<Uri?> _readInitialWidgetLaunch() async {

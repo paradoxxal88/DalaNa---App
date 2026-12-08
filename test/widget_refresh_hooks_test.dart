@@ -1,7 +1,11 @@
+import 'package:dalana_app/models/reminder_settings.dart';
 import 'package:dalana_app/services/category_service.dart';
 import 'package:dalana_app/services/checklist_service.dart';
+import 'package:dalana_app/services/notification_service.dart';
+import 'package:dalana_app/services/reminder_service.dart';
 import 'package:dalana_app/services/template_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'test_database.dart';
 
@@ -27,6 +31,7 @@ void main() {
     ChecklistService.instance.resetMutationListenerForTesting();
     TemplateService.instance.resetMutationListenerForTesting();
     CategoryService.instance.resetMutationListenerForTesting();
+    ReminderService.instance.onSettingsChanged = null;
   });
 
   test('successful checklist mutations trigger widget refresh hook', () async {
@@ -138,4 +143,57 @@ void main() {
     );
     expect(refreshCalls, 1);
   });
+
+  test('reminder settings change triggers widget refresh hook', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    var hookCalls = 0;
+    final service = ReminderService.instance;
+    service.configureForTesting(
+      notificationService: _NoopNotificationService(),
+      prefsFactory: () async => prefs,
+      now: () => DateTime(2026, 12, 4, 9, 0),
+      itemsForWeekday: (_) async => [],
+      isCompleteForDate: (_) async => false,
+    );
+    service.onSettingsChanged = () async {
+      hookCalls++;
+    };
+
+    await service.saveSettings(const ReminderSettings(enabled: false));
+
+    expect(hookCalls, 1);
+    service.resetForTesting();
+  });
+}
+
+class _NoopNotificationService extends NotificationService {
+  _NoopNotificationService() : super();
+
+  @override
+  Future<void> init() async {}
+
+  @override
+  Future<bool> requestPermissions() async => true;
+
+  @override
+  Future<bool> canScheduleExact() async => false;
+
+  @override
+  Future<void> schedule({
+    required int id,
+    required String title,
+    required String body,
+    required DateTime scheduledLocal,
+    required bool alarmStyle,
+  }) async {}
+
+  @override
+  Future<void> cancel(int id) async {}
+
+  @override
+  Future<void> cancelIds(Iterable<int> ids) async {}
+
+  @override
+  Future<void> cancelAll() async {}
 }

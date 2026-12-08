@@ -17,6 +17,8 @@ import es.antonborri.home_widget.HomeWidgetProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.max
@@ -63,7 +65,7 @@ class DalanaWidgetProvider : HomeWidgetProvider() {
         try {
             renderWidget(views, widgetData, options)
         } catch (_: Exception) {
-            renderFallback(views, "Open DalaNa to load tomorrow's checklist.", options)
+            renderFallback(views, "Open DalaNa to load your checklist.", options)
         }
 
         appWidgetManager.updateAppWidget(widgetId, views)
@@ -85,29 +87,37 @@ class DalanaWidgetProvider : HomeWidgetProvider() {
     ) {
         val rawJson = widgetData.getString(WIDGET_DATA_KEY, null)
         if (rawJson.isNullOrBlank()) {
-            renderFallback(views, "Open DalaNa to load tomorrow's checklist.", options)
+            renderFallback(views, "Open DalaNa to load your checklist.", options)
             return
         }
 
         val payload = runCatching { JSONObject(rawJson) }.getOrNull()
         val dates = payload?.optJSONArray("dates")
-        val entry = selectTomorrowEntry(dates)
+        val entry = selectDisplayEntry(payload, dates, widgetData)
         if (entry == null) {
-            renderFallback(views, "Open DalaNa to load tomorrow's checklist.", options)
+            val hasPayload = payload != null && dates != null && dates.length() > 0
+            val message = if (hasPayload) {
+                "Open DalaNa to refresh your checklist."
+            } else {
+                "Open DalaNa to load your checklist."
+            }
+            renderFallback(views, message, options)
             return
         }
 
         val dateText = formatDate(entry.optString("date"))
-        val weekdayLabel = entry.optString("weekdayLabel").ifBlank { "Tomorrow" }
+        val weekdayLabel = entry.optString("weekdayLabel").ifBlank { "Checklist" }
         val hasChecklist = entry.optBoolean("hasChecklist", false)
         val totalCount = entry.optInt("totalCount", 0)
         val completedCount = entry.optInt("completedCount", 0)
         val remainingCount = entry.optInt("remainingCount", totalCount - completedCount)
         val items = entry.optJSONArray("items") ?: JSONArray()
+        val isToday = entry.optString("date") == LocalDate.now().toString()
+        val subtitle = if (isToday) "Today" else "Upcoming"
 
         applySizing(views, options, items.length())
 
-        views.setTextViewText(R.id.widget_subtitle, "Tomorrow")
+        views.setTextViewText(R.id.widget_subtitle, subtitle)
         views.setTextViewText(R.id.widget_day, "$weekdayLabel, $dateText")
         views.setTextViewText(
             R.id.widget_counts,
@@ -121,12 +131,22 @@ class DalanaWidgetProvider : HomeWidgetProvider() {
         clearItems(views)
 
         if (!hasChecklist) {
-            showEmptyState(views, "No checklist for tomorrow.")
+            val emptyMessage = if (isToday) {
+                "No checklist for today."
+            } else {
+                "No checklist for this day."
+            }
+            showEmptyState(views, emptyMessage)
             return
         }
 
         if (items.length() == 0 || totalCount == 0) {
-            showEmptyState(views, "Checklist is empty for tomorrow.")
+            val emptyMessage = if (isToday) {
+                "Checklist is empty for today."
+            } else {
+                "Checklist is empty for this day."
+            }
+            showEmptyState(views, emptyMessage)
             return
         }
 
@@ -162,8 +182,8 @@ class DalanaWidgetProvider : HomeWidgetProvider() {
 
     private fun renderFallback(views: RemoteViews, message: String, options: Bundle?) {
         applySizing(views, options, 0)
-        views.setTextViewText(R.id.widget_subtitle, "Tomorrow")
-        views.setTextViewText(R.id.widget_day, "DalaNa checklist")
+        views.setTextViewText(R.id.widget_subtitle, "DalaNa")
+        views.setTextViewText(R.id.widget_day, "Checklist")
         views.setTextViewText(R.id.widget_counts, "Open app to refresh")
         clearItems(views)
         showEmptyState(views, message)
@@ -216,6 +236,7 @@ class DalanaWidgetProvider : HomeWidgetProvider() {
             compact -> 16f
             else -> 18f
         }
+
         views.setTextViewTextSize(R.id.widget_day, TypedValue.COMPLEX_UNIT_SP, daySize)
         views.setTextViewTextSize(R.id.widget_counts, TypedValue.COMPLEX_UNIT_SP, countSize)
         views.setTextViewTextSize(R.id.widget_more, TypedValue.COMPLEX_UNIT_SP, moreSize)
@@ -297,19 +318,99 @@ class DalanaWidgetProvider : HomeWidgetProvider() {
         )
     }
 
-    private fun selectTomorrowEntry(dates: JSONArray?): JSONObject? {
+    private fun selectDisplayEntry(
+        payload: JSONObject?,
+        dates: JSONArray?,
+        widgetData: SharedPreferences,
+    ): JSONObject? {
         if (dates == null || dates.length() == 0) return null
 
-        val tomorrow = LocalDate.now().plusDays(1).toString()
-        for (index in 0 until dates.length()) {
-            val entry = dates.optJSONObject(index) ?: continue
-            if (entry.optString("date") == tomorrow) {
-                return entry
+        val now = LocalDateTime.now()
+        val today = now.toLocalDate()
+        val tomorrow = today.plusDays(1)
+        val todayKey = today.toString()
+        val tomorrowKey = tomorrow.toString()
+
+        val todayEntry = findEntryByDate(dates, todayKey)
+        val tomorrowEntry = findEntryByDate(dates, tomorrowKey)
+
+        // Expired/stale cache: if payload does not contain the current date window,
+        // do not show an old checklist as current.
+        if (todayEntry == null && tomorrowEntry == null) {
+            return null
+        }
+
+        val selectedKey = runCatching {
+            computeSelectedDateKey(payload, todayEntry, now, today, tomorrow, widgetData)
+        }.getOrNull()
+
+        if (selectedKey != null) {
+            findEntryByDate(dates, selectedKey)?.let { return it }
+        }
+
+        // If the expected date is missing from a valid-looking payload, fail safe.
+        return null
+    }
+
+    private fun computeSelectedDateKey(
+        payload: JSONObject?,
+        todayEntry: JSONObject?,
+        now: LocalDateTime,
+        today: LocalDate,
+        tomorrow: LocalDate,
+        widgetData: SharedPreferences,
+    ): String {
+        // Sunday displays Monday's checklist.
+        if (today.dayOfWeek.value == 7) {
+            return tomorrow.toString()
+        }
+
+        val todayKey = today.toString()
+        val storedTransitionDate = widgetData.getString(TRANSITION_DATE_KEY, null)
+        val nightBeforeTime = parseNightBeforeTime(payload)
+        val nightBefore = LocalDateTime.of(today, nightBeforeTime)
+        val transitionReachedByTime = !now.isBefore(nightBefore)
+
+        // Persist marker when time-based transition is reached so a later settings
+        // change cannot reverse it for this local date.
+        if (transitionReachedByTime && storedTransitionDate != todayKey) {
+            runCatching {
+                widgetData.edit().putString(TRANSITION_DATE_KEY, todayKey).apply()
             }
         }
 
-        // Fallback for legacy/unexpected payloads.
-        return dates.optJSONObject(0)
+        // Once transition has occurred for this local date, keep showing tomorrow.
+        if (transitionReachedByTime || storedTransitionDate == todayKey) {
+            return tomorrow.toString()
+        }
+
+        // Before night-before: show today only when it has unchecked items.
+        val hasChecklist = todayEntry?.optBoolean("hasChecklist", false) == true
+        val remainingCount = todayEntry?.optInt("remainingCount", 0) ?: 0
+        if (hasChecklist && remainingCount > 0) {
+            return today.toString()
+        }
+
+        // Completed, empty, missing, or unknown today -> show tomorrow.
+        return tomorrow.toString()
+    }
+
+    private fun parseNightBeforeTime(payload: JSONObject?): LocalTime {
+        val obj = payload?.optJSONObject("nightBeforeTime")
+        val hour = obj?.optInt("hour", 20) ?: 20
+        val minute = obj?.optInt("minute", 0) ?: 0
+        return runCatching { LocalTime.of(hour.coerceIn(0, 23), minute.coerceIn(0, 59)) }
+            .getOrDefault(LocalTime.of(20, 0))
+    }
+
+    private fun findEntryByDate(dates: JSONArray, date: String): JSONObject? {
+        for (index in 0 until dates.length()) {
+            val entry = dates.optJSONObject(index) ?: continue
+            if (entry.optString("date") == date) {
+                return entry
+            }
+        }
+        return null
     }
 
     private fun formatDate(rawDate: String): String {
@@ -323,6 +424,7 @@ class DalanaWidgetProvider : HomeWidgetProvider() {
 
     companion object {
         private const val WIDGET_DATA_KEY = "dalana_widget_data"
+        private const val TRANSITION_DATE_KEY = "dalana_widget_transition_date"
         private const val TOMORROW_WIDGET_URI = "dalana://widget/tomorrow"
         private const val COLOR_TEXT = 0xFF38382D.toInt()
         private const val COLOR_COMPLETED_TEXT = 0xFF706F5F.toInt()
@@ -332,5 +434,3 @@ class DalanaWidgetProvider : HomeWidgetProvider() {
             DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault())
     }
 }
-
-
