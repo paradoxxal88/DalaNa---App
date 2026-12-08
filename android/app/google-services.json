@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "235876310530",
+    "project_id": "dalana-app",
+    "storage_bucket": "dalana-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:235876310530:android:07c340a5f333ca5cec111b",
+        "android_client_info": {
+          "package_name": "com.example.dalana_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBesFd4vABDoazrQRDHPHuFsipQITUSFx8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
