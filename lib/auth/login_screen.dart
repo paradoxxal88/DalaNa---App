@@ -1,14 +1,36 @@
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+// ignore_for_file: prefer_initializing_formals
 
 import '../screen/home_screen.dart';
+import '../services/cloud_backup_coordinator_service.dart';
+import '../services/cloud_backup_export_service.dart';
+import '../services/cloud_backup_uploader_service.dart';
 import '../services/firebase_service.dart';
+import 'post_auth_backup_flow.dart';
 import '../theme/app_colors.dart';
 import 'signup_screen.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  const LoginScreen({
+    super.key,
+    FirebaseService? firebaseService,
+    CloudBackupCoordinatorService? backupCoordinator,
+    CloudBackupUploaderService? backupUploader,
+    CloudBackupExportService? backupExportService,
+    PostAuthBackupRunner? postAuthBackupRunner,
+  })  : _firebaseService = firebaseService,
+        _backupCoordinator = backupCoordinator,
+        _backupUploader = backupUploader,
+        _backupExportService = backupExportService,
+        _postAuthBackupRunner = postAuthBackupRunner;
+
+  final FirebaseService? _firebaseService;
+  final CloudBackupCoordinatorService? _backupCoordinator;
+  final CloudBackupUploaderService? _backupUploader;
+  final CloudBackupExportService? _backupExportService;
+  final PostAuthBackupRunner? _postAuthBackupRunner;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -22,6 +44,12 @@ class _LoginScreenState extends State<LoginScreen> {
 
   bool _obscurePassword = true;
   bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _firebaseService = widget._firebaseService;
+  }
 
   @override
   void dispose() {
@@ -40,6 +68,8 @@ class _LoginScreenState extends State<LoginScreen> {
     if (service == null) {
       try {
         service = FirebaseService();
+        // Force resolution so unavailable Firebase is detected here (preserves existing behavior).
+        service.currentUser;
         _firebaseService = service;
       } catch (_) {
         if (!mounted) return;
@@ -74,6 +104,19 @@ class _LoginScreenState extends State<LoginScreen> {
           const SnackBar(content: Text('Signed in successfully.')),
         );
 
+      try {
+        await (widget._postAuthBackupRunner ?? PostAuthBackupFlow.run)(
+          context,
+          firebaseService: service,
+          coordinator: widget._backupCoordinator,
+          uploader: widget._backupUploader,
+          exportService: widget._backupExportService,
+        );
+      } catch (_) {
+        // Fail safe: post-auth backup prompt must never block navigation.
+      }
+
+      if (!mounted) return;
       Navigator.pushAndRemoveUntil(
         context,
         MaterialPageRoute(builder: (context) => const HomeScreen()),

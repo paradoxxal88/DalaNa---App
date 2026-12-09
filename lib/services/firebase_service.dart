@@ -1,19 +1,22 @@
 import 'package:firebase_auth/firebase_auth.dart';
+// ignore_for_file: prefer_initializing_formals
 
 class FirebaseService {
-  FirebaseService({FirebaseAuth? auth}) : _auth = auth ?? FirebaseAuth.instance;
+  FirebaseService({FirebaseAuth? auth}) : _auth = auth;
 
-  final FirebaseAuth _auth;
+  final FirebaseAuth? _auth;
 
-  User? get currentUser => _auth.currentUser;
+  FirebaseAuth get _resolvedAuth => _auth ?? FirebaseAuth.instance;
 
-  Stream<User?> authStateChanges() => _auth.authStateChanges();
+  User? get currentUser => _resolvedAuth.currentUser;
+
+  Stream<User?> authStateChanges() => _resolvedAuth.authStateChanges();
 
   Future<UserCredential> createAccountWithEmail({
     required String email,
     required String password,
   }) {
-    return _auth.createUserWithEmailAndPassword(
+    return _resolvedAuth.createUserWithEmailAndPassword(
       email: email,
       password: password,
     );
@@ -23,13 +26,14 @@ class FirebaseService {
     required String email,
     required String password,
   }) {
-    return _auth.signInWithEmailAndPassword(
+    return _resolvedAuth.signInWithEmailAndPassword(
       email: email,
       password: password,
     );
   }
 
   Future<void> signOut() {
-    return _auth.signOut();
+    return _resolvedAuth.signOut();
   }
 }
+

@@ -2,11 +2,81 @@
 import 'package:flutter/material.dart';
 
 import '../screen/home_screen.dart';
+import '../services/firebase_service.dart';
 import '../theme/app_colors.dart';
 import 'login_screen.dart';
 
-class WelcomeScreen extends StatelessWidget {
-  const WelcomeScreen({super.key});
+class WelcomeScreen extends StatefulWidget {
+  const WelcomeScreen({
+    super.key,
+    this.firebaseService,
+    this.firebaseServiceFactory,
+  });
+
+  final FirebaseService? firebaseService;
+  final FirebaseService Function()? firebaseServiceFactory;
+
+  @override
+  State<WelcomeScreen> createState() => _WelcomeScreenState();
+}
+
+class _WelcomeScreenState extends State<WelcomeScreen> {
+  bool _isContinuingAsGuest = false;
+
+  Future<void> _continueAsGuest() async {
+    if (_isContinuingAsGuest) return;
+
+    setState(() {
+      _isContinuingAsGuest = true;
+    });
+
+    try {
+      FirebaseService? service = widget.firebaseService;
+      if (service == null) {
+        try {
+          service = (widget.firebaseServiceFactory ?? FirebaseService.new)();
+        } catch (_) {
+          // Firebase unavailable: preserve existing guest-access behavior.
+          _navigateToGuestHome();
+          return;
+        }
+      }
+
+      if (service.currentUser != null) {
+        try {
+          await service.signOut();
+        } catch (_) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Could not continue as guest. Please try again.',
+                ),
+              ),
+            );
+          return;
+        }
+      }
+
+      _navigateToGuestHome();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isContinuingAsGuest = false;
+        });
+      }
+    }
+  }
+
+  void _navigateToGuestHome() {
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (context) => const HomeScreen()),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -55,14 +125,7 @@ class WelcomeScreen extends StatelessWidget {
                   width: double.infinity,
                   height: 55,
                   child: ElevatedButton(
-                    onPressed: () {
-                      Navigator.pushReplacement(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const HomeScreen(),
-                        ),
-                      );
-                    },
+                    onPressed: _isContinuingAsGuest ? null : _continueAsGuest,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.lightPrimaryBlue,
                       foregroundColor: Colors.white,
@@ -70,14 +133,23 @@ class WelcomeScreen extends StatelessWidget {
                         borderRadius: BorderRadius.circular(16),
                       ),
                     ),
-                    child: const Text(
-                      'Continue as Guest',
-                      style: TextStyle(
-                        fontFamily: 'Roboto',
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                    child: _isContinuingAsGuest
+                        ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text(
+                            'Continue as Guest',
+                            style: TextStyle(
+                              fontFamily: 'Roboto',
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                   ),
                 ),
                 const SizedBox(height: 22),
